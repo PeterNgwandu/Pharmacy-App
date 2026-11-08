@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\AccountingContoller;
 use App\Http\Controllers\CategoryController;
 use App\Http\Controllers\DosageFormController;
 use App\Http\Controllers\MedicineBatchController;
@@ -12,6 +13,7 @@ use App\Http\Controllers\SupplierController;
 use App\Http\Controllers\SupplierPaymentController;
 use App\Http\Controllers\UserController;
 use App\Http\Controllers\SalesController;
+use App\Models\PaymentReconciliation;
 use App\Models\StockMovement;
 use Illuminate\Support\Facades\Route;
 
@@ -101,5 +103,49 @@ Route::post('system/purchases/{purchase}/payments', [SupplierPaymentController::
 
 // Supplier Accounts
 Route::get('system/supplier-accounts', [SupplierAccountController::class, 'index'])->name('supplier_accounts.index');
+Route::get('system/supplier-accounts/{supplier}', [SupplierAccountController::class, 'show'])->name('supplier_accounts.show');
+
+
+// Reconciliaton
+Route::get('system/accounting/reconciliation', [AccountingContoller::class, 'reconciliation'])->name('accounting.reconciliation');
+Route::get('system/accounting/cash-closing', [AccountingContoller::class, 'createCashClosing'])->name('accounting.cash_closing.create');
+Route::post('system/accounting/cash-closing', [AccountingContoller::class, 'storeCashClosing'])->name('accounting.cash_closing.store');
+
+// Cash Closing Manager Review
+
+Route::middleware(['role:admin'])->group(function () {
+    Route::get('system/accounting/cash-closing/reviews', [AccountingContoller::class, 'cashClosingReviews'])->name('accounting.cash_closing.reviews');
+    Route::post('system/accounting/cash-closing/{cashClosing}/approve', [AccountingContoller::class, 'approveCashClosing'])->name('accounting.cash_closing.approve');
+    Route::post('system/accounting/cash-closing/{cashClosing}/reject', [AccountingContoller::class, 'rejectCashClosing'])->name('accounting.cash_closing.reject');
+});
+
+// Manual Payment Reconciliation
+// Manual Payment Reconciliation
+
+Route::get('system/accounting/payment-reconciliation/create',[AccountingContoller::class, 'createPaymentReconciliation'])->name('accounting.payment_reconciliation.create');
+Route::post('system/accounting/payment-reconciliation',[AccountingContoller::class, 'storePaymentReconciliation'])->name('accounting.payment_reconciliation.store');
+
+
+// Payment Reconciliation Manager Review
+
+Route::middleware(['role:admin'])->group(function () {
+
+    Route::get(
+        'system/accounting/payment-reconciliation/reviews',
+        [AccountingContoller::class, 'paymentReconciliationReviews']
+    )->name('accounting.payment_reconciliation.reviews');
+
+    Route::post(
+        'system/accounting/payment-reconciliation/{paymentReconciliation}/approve',
+        [AccountingContoller::class, 'approvePaymentReconciliation']
+    )->name('accounting.payment_reconciliation.approve');
+
+    Route::post(
+        'system/accounting/payment-reconciliation/{paymentReconciliation}/reject',
+        [AccountingContoller::class, 'rejectPaymentReconciliation']
+    )->name('accounting.payment_reconciliation.reject');
+
+});
+
 
 require __DIR__.'/auth.php';

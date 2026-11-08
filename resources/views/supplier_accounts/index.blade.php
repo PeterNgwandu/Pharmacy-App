@@ -226,7 +226,7 @@
 
                                 <td>
                                     <a
-                                        href="{{ route('suppliers.show', $supplier->id) }}"
+                                        href="{{ route('supplier_accounts.show', $supplier->id) }}"
                                         class="btn btn-sm btn-outline-success"
                                     >
                                         View Supplier

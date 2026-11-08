@@ -11,11 +11,11 @@
                 </div>
 
                 <!-- Navigation Links -->
-                <div class="hidden space-x-8 sm:-my-px sm:ms-10 sm:flex">
+                {{-- <div class="hidden space-x-8 sm:-my-px sm:ms-10 sm:flex">
                     <x-nav-link :href="route('dashboard')" :active="request()->routeIs('dashboard')">
                         {{ __('Dashboard') }}
                     </x-nav-link>
-                </div>
+                </div> --}}
 
                 <div class="hidden sm:flex sm:items-center sm:ml-6">
                 <!-- Dropdown -->
@@ -57,6 +57,18 @@
                         <li><a class="dropdown-item" href="{{ route('purchases.create') }}">Create Purchase</a></li>
                         <li><a class="dropdown-item" href="{{ route('purchases.index') }}">Purchase Listings</a></li>
                         <li><a class="dropdown-item" href="{{ route('supplier_accounts.index') }}">Suppliers Accounts</a></li>
+                    </ul>
+                </div>
+
+                <div class="sm:flex sm:items-center sm:ms-6 dropdown-center">
+                    <button class="btn btn-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">
+                        Accounting
+                    </button>
+                    <ul class="dropdown-menu">
+                        <li><a class="dropdown-item" href="{{ route('accounting.reconciliation') }}">Accounting.Reconciliation.Cash</a></li>
+                        <li><a class="dropdown-item" href="{{ route('accounting.payment_reconciliation.create') }}">Accounting.Reconciliation.Digital</a></li>
+                        <li><a class="dropdown-item" href="{{ route('accounting.cash_closing.reviews') }}">Accounting.Manager Cash Closing Reviews</a></li>
+                        <li><a class="dropdown-item" href="{{ route('accounting.payment_reconciliation.reviews') }}">Accounting.Manager Digital Payments Recon Reviews</a></li>
                     </ul>
                 </div>
 

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Supplier;
+use App\Models\Purchase;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -131,6 +132,62 @@ class SupplierAccountController extends Controller
             'search',
             'paymentStatus',
             'summary'
+        ));
+    }
+
+    public function show(Supplier $supplier)
+    {
+        $supplier->load([
+            'purchases' => function ($query) {
+                $query->with([
+                    'payments.creator',
+                    'creator',
+                ])
+                ->orderByDesc('purchase_date')
+                ->orderByDesc('id');
+            },
+        ]);
+
+        $totalPurchases = 0;
+        $totalPaid = 0;
+
+        foreach ($supplier->purchases as $purchase) {
+            $purchaseTotal = (float) $purchase->total_amount;
+            $purchasePaid = (float) $purchase->payments->sum('amount');
+
+            $purchaseOutstanding = max(
+                0,
+                round($purchaseTotal - $purchasePaid, 2)
+            );
+
+            $purchase->total_paid = round($purchasePaid, 2);
+            $purchase->outstanding_balance = $purchaseOutstanding;
+
+            if ($purchasePaid <= 0) {
+                $purchase->payment_status = 'Unpaid';
+            } elseif ($purchaseOutstanding > 0) {
+                $purchase->payment_status = 'Partially Paid';
+            } else {
+                $purchase->payment_status = 'Paid';
+            }
+
+            $totalPurchases += $purchaseTotal;
+            $totalPaid += $purchasePaid;
+        }
+
+        $totalPurchases = round($totalPurchases, 2);
+        $totalPaid = round($totalPaid, 2);
+
+        $outstandingBalance = max(
+            0,
+            round($totalPurchases - $totalPaid, 2)
+        );
+
+        return view('supplier_accounts.show', compact(
+            'supplier',
+            'totalPurchases',
+            'totalPaid',
+            'outstandingBalance'
         ));
     }
 }
