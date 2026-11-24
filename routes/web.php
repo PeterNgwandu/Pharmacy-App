@@ -107,6 +107,7 @@ Route::get('system/supplier-accounts/{supplier}', [SupplierAccountController::cl
 
 
 // Reconciliaton
+Route::get('system/accounting/dashboard', [AccountingContoller::class, 'dashboard'])->name('accounting.dashboard');
 Route::get('system/accounting/reconciliation', [AccountingContoller::class, 'reconciliation'])->name('accounting.reconciliation');
 Route::get('system/accounting/cash-closing', [AccountingContoller::class, 'createCashClosing'])->name('accounting.cash_closing.create');
 Route::post('system/accounting/cash-closing', [AccountingContoller::class, 'storeCashClosing'])->name('accounting.cash_closing.store');

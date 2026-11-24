@@ -634,4 +634,162 @@ class AccountingContoller extends Controller
             ->with('success', 'Payment reconciliation rejected successfully.');
     }
 
+
+    // Main Accounting Dashboard
+
+    public function dashboard(Request $request)
+    {
+        // Validate filters
+        $validated = $request->validate([
+            'month' => ['nullable', 'date_format:Y-m'],
+            'from_date' => ['nullable', 'date'],
+            'to_date' => ['nullable', 'date'],
+        ]);
+
+        /*
+        |--------------------------------------------------------------------------
+        | Determine Selected Period
+        |--------------------------------------------------------------------------
+        */
+
+        if (!empty($validated['month'])) {
+
+            // Monthly filter takes priority when selected
+            $startDate = \Carbon\Carbon::createFromFormat(
+                'Y-m',
+                $validated['month']
+            )->startOfMonth()->toDateString();
+
+            $endDate = \Carbon\Carbon::createFromFormat(
+                'Y-m',
+                $validated['month']
+            )->endOfMonth()->toDateString();
+
+            $selectedMonth = $validated['month'];
+
+            $fromDate = null;
+            $toDate = null;
+
+        } else {
+
+            // Date range filter
+            $fromDate = $validated['from_date'] ?? now()->startOfMonth()->toDateString();
+
+            $toDate = $validated['to_date'] ?? now()->toDateString();
+
+            if ($toDate < $fromDate) {
+                throw ValidationException::withMessages([
+                    'to_date' => 'The end date must be on or after the start date.',
+                ]);
+            }
+
+            $startDate = $fromDate;
+            $endDate = $toDate;
+
+            $selectedMonth = null;
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | DIGITAL PAYMENT RECONCILIATION STATISTICS
+        |--------------------------------------------------------------------------
+        */
+
+        $paymentQuery = PaymentReconciliation::whereBetween(
+            'reconciliation_date',
+            [$startDate, $endDate]
+        );
+
+        $paymentStats = [
+            'total' => (clone $paymentQuery)->count(),
+
+            'pending' => (clone $paymentQuery)
+                ->where('status', 'submitted')
+                ->count(),
+
+            'approved' => (clone $paymentQuery)
+                ->where('status', 'approved')
+                ->count(),
+
+            'rejected' => (clone $paymentQuery)
+                ->where('status', 'rejected')
+                ->count(),
+        ];
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | CASH CLOSING STATISTICS
+        |--------------------------------------------------------------------------
+        */
+
+        $cashQuery = CashClosing::whereBetween(
+            'closing_date',
+            [$startDate, $endDate]
+        );
+
+        $cashStats = [
+            'total' => (clone $cashQuery)->count(),
+
+            'pending' => (clone $cashQuery)
+                ->where('status', 'submitted')
+                ->count(),
+
+            'approved' => (clone $cashQuery)
+                ->where('status', 'approved')
+                ->count(),
+
+            'rejected' => (clone $cashQuery)
+                ->where('status', 'rejected')
+                ->count(),
+        ];
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | RECENT DIGITAL RECONCILIATIONS
+        |--------------------------------------------------------------------------
+        */
+
+        $recentPaymentReconciliations = PaymentReconciliation::with([
+            'creator',
+            'reviewer'
+        ])
+            ->whereBetween('reconciliation_date', [$startDate, $endDate])
+            ->orderByDesc('reconciliation_date')
+            ->orderByDesc('id')
+            ->take(10)
+            ->get();
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | RECENT CASH CLOSINGS
+        |--------------------------------------------------------------------------
+        */
+
+        $recentCashClosings = CashClosing::with([
+            'creator',
+            'reviewer'
+        ])
+            ->whereBetween('closing_date', [$startDate, $endDate])
+            ->orderByDesc('closing_date')
+            ->take(5)
+            ->get();
+
+
+        return view('accounting.dashboard', compact(
+            'paymentStats',
+            'cashStats',
+            'recentPaymentReconciliations',
+            'recentCashClosings',
+            'fromDate',
+            'toDate',
+            'selectedMonth',
+            'startDate',
+            'endDate'
+        ));
+    }
+
 }
