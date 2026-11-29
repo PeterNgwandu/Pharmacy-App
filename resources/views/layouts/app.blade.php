@@ -37,12 +37,6 @@
         <!-- Page Loader -->
         @include('layouts.loader')
 
-        <!-- Global Page Loader -->
-        <div id="pageLoader">
-            <div class="spinner-border text-primary" role="status">
-                <span class="visually-hidden">Loading...</span>
-            </div>
-        </div>
 
         <div class="min-h-screen bg-gray-100">
             @include('layouts.navigation')
