@@ -2,99 +2,134 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Category;
 use App\Models\DosageForm;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 
 class DosageFormController extends Controller
 {
-    /**
-     * Display a listing of the resource.
-     */
+    private function activePharmacyId(Request $request): int
+    {
+        $pharmacy = $request->attributes->get('activePharmacy');
+
+        abort_unless($pharmacy, 403, 'No active pharmacy selected.');
+
+        return (int) $pharmacy->id;
+    }
+
+    private function findDosageForm(string $id, int $pharmacyId): DosageForm
+    {
+        return DosageForm::where('pharmacy_id', $pharmacyId)
+            ->findOrFail($id);
+    }
+
     public function index()
     {
-        //
+        return redirect()->route('categories.index');
     }
 
-    /**
-     * Show the form for creating a new resource.
-     */
     public function create()
     {
-        //
+        return redirect()->route('categories.index');
     }
 
-    /**
-     * Store a newly created resource in storage.
-     */
     public function store(Request $request)
     {
-        $request->validate([
-            'name'=> ['required','string', 'max:255', 'unique:dosage_forms,name'],
-            'desciption'=> ['string', 'max:255'],
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $validated = $request->validate([
+            'name' => [
+                'required',
+                'string',
+                'max:255',
+                Rule::unique('dosage_forms', 'name')
+                    ->where('pharmacy_id', $pharmacyId),
+            ],
+            'description' => ['nullable', 'string', 'max:255'],
         ]);
 
-        $dosage_form = DosageForm::create([
-            'name' => $request->name,
-            'description' => $request->description
+        DosageForm::create([
+            'pharmacy_id' => $pharmacyId,
+            'name' => $validated['name'],
+            'description' => $validated['description'] ?? null,
         ]);
 
         return redirect()
-                ->route('categories.index')
-                ->with('success', 'Dosage Form Create Successfully');
+            ->route('categories.index')
+            ->with('success', 'Dosage Form Created Successfully');
     }
 
-    /**
-     * Display the specified resource.
-     */
     public function show(string $id)
     {
         //
     }
 
-    /**
-     * Show the form for editing the specified resource.
-     */
-    public function edit(string $id)
+    public function edit(Request $request, string $id)
     {
-        //
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $dosageForm = $this->findDosageForm($id, $pharmacyId);
+
+        $categories = Category::where('pharmacy_id', $pharmacyId)
+            ->latest()
+            ->get();
+
+        $dosage_forms = DosageForm::where('pharmacy_id', $pharmacyId)
+            ->latest()
+            ->get();
+
+        return view('category.index', compact(
+            'dosageForm',
+            'categories',
+            'dosage_forms'
+        ));
     }
 
-    /**
-     * Update the specified resource in storage.
-     */
-    public function update(Request $request, DosageForm $dosageForm)
+    public function update(Request $request, string $id)
     {
-        $request->validate([
-            'name' => ['required', 'string', 'max:255', 'unique:dosage_forms,name,'.$dosageForm->id],
-            'description' => ['required','string','max:255']
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $dosageForm = $this->findDosageForm($id, $pharmacyId);
+
+        $validated = $request->validate([
+            'name' => [
+                'required',
+                'string',
+                'max:255',
+                Rule::unique('dosage_forms', 'name')
+                    ->where('pharmacy_id', $pharmacyId)
+                    ->ignore($dosageForm->id),
+            ],
+            'description' => ['nullable', 'string', 'max:255'],
         ]);
 
         $dosageForm->update([
-            'name' => $request->name,
-            'description' => $request->description
+            'name' => $validated['name'],
+            'description' => $validated['description'] ?? null,
         ]);
 
         return redirect()
-                ->route('categories.index')
-                ->with('success', 'Dosage Form Updated');
+            ->route('categories.index')
+            ->with('success', 'Dosage Form Updated Successfully');
     }
 
-    /**
-     * Remove the specified resource from storage.
-     */
-    public function destroy(DosageForm $dosageForm)
+    public function destroy(Request $request, string $id)
     {
-        // Prevent delete if in use
-        if($dosageForm->medicines()->exists()){
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $dosageForm = $this->findDosageForm($id, $pharmacyId);
+
+        if ($dosageForm->medicines()->exists()) {
             return redirect()
-                    ->route('categories.index')
-                    ->with('error', 'Opps! Cannot delete the dosage form in use');
+                ->route('categories.index')
+                ->with('error', 'Cannot delete dosage form in use.');
         }
 
         $dosageForm->delete();
 
         return redirect()
-                ->route('categories.index')
-                ->with('success', 'Dosage Form Deleted');
+            ->route('categories.index')
+            ->with('success', 'Dosage Form Deleted Successfully');
     }
 }

@@ -5,71 +5,160 @@ namespace App\Http\Controllers;
 use App\Models\Category;
 use App\Models\DosageForm;
 use App\Models\Medicine;
-use App\Models\User;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Auth;
+use Illuminate\Validation\Rule;
 
 class MedicineController extends Controller
 {
     /**
-     * Display a listing of the resource.
+     * Get the active pharmacy ID from middleware.
      */
-    public function index()
+    private function activePharmacyId(Request $request): int
     {
-        $medicines = Medicine::with('category', 'dosageForm', 'creator')->orderBy('name')->get();
+        $activePharmacy = $request->attributes->get('activePharmacy');
+
+        if (!$activePharmacy) {
+            abort(403, 'No active pharmacy selected.');
+        }
+
+        return (int) $activePharmacy->id;
+    }
+
+    /**
+     * Retrieve a medicine belonging to the active pharmacy only.
+     */
+    private function findMedicineForPharmacy(
+        string $id,
+        int $pharmacyId
+    ): Medicine {
+        return Medicine::where('pharmacy_id', $pharmacyId)
+            ->findOrFail($id);
+    }
+
+    /**
+     * Display medicines belonging to the active pharmacy.
+     */
+    public function index(Request $request)
+    {
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $medicines = Medicine::with([
+                'category',
+                'dosageForm',
+                'creator'
+            ])
+            ->where('pharmacy_id', $pharmacyId)
+            ->orderBy('name')
+            ->get();
+
         return view('medicines.index', compact('medicines'));
     }
 
     /**
-     * Show the form for creating a new resource.
+     * Show the form for creating a medicine.
      */
-    public function create()
+    public function create(Request $request)
     {
-        $categories = Category::all();
-        $dosage_forms = DosageForm::all();
-        return view('medicines.create', compact('categories','dosage_forms'));
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $categories = Category::where('pharmacy_id', $pharmacyId)
+            ->orderBy('name')
+            ->get();
+
+        $dosage_forms = DosageForm::where('pharmacy_id', $pharmacyId)
+            ->orderBy('name')
+            ->get();
+
+        return view('medicines.create', compact(
+            'categories',
+            'dosage_forms'
+        ));
     }
 
     /**
-     * Store a newly created resource in storage.
+     * Store a new medicine under the active pharmacy.
      */
     public function store(Request $request)
     {
-        $request->validate([
-            'name' => ['required','string', 'max:255'],
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $validated = $request->validate([
+
+            'name' => ['required', 'string', 'max:255'],
+
             'generic_name' => ['required', 'string', 'max:255'],
+
             'brand_name' => ['required', 'string', 'max:255'],
-            'category_id' => ['required'],
-            'dosage_form_id' => ['required'],
+
+            'category_id' => [
+                'required',
+                'integer',
+                Rule::exists('categories', 'id')
+                    ->where(fn ($query) => $query->where('pharmacy_id', $pharmacyId)),
+            ],
+
+            'dosage_form_id' => [
+                'required',
+                'integer',
+                Rule::exists('dosage_forms', 'id')
+                    ->where(fn ($query) => $query->where('pharmacy_id', $pharmacyId)),
+            ],
+
             'strength' => ['required', 'string', 'max:255'],
-            'base_unit' => ['required', 'string'],
-            'pack_unit' => ['required', 'string'],
+
+            'barcode' => ['nullable', 'string', 'max:255'],
+
+            'base_unit' => ['required', 'string', 'max:255'],
+
+            'pack_unit' => ['required', 'string', 'max:255'],
+
             'units_per_pack' => ['required', 'integer', 'min:1'],
-            'reorder_level' => ['required', 'integer']
+
+            'reorder_level' => ['required', 'integer', 'min:0'],
+
         ]);
+
         Medicine::create([
-            'name' => $request->name,
-            'generic_name' => $request->generic_name,
-            'brand_name' => $request->brand_name,
-            'category_id' => $request->category_id,
-            'dosage_form_id' => $request->dosage_form_id,
-            'strength' => $request->strength,
-            'barcode' => $request->barcode,
-            'base_unit' => $request->base_unit,
-            'pack_unit' => $request->pack_unit,
-            'units_per_pack' => $request->units_per_pack,
-            'reorder_level' => $request->reorder_level,
+
+            'pharmacy_id' => $pharmacyId,
+
+            'name' => $validated['name'],
+
+            'generic_name' => $validated['generic_name'],
+
+            'brand_name' => $validated['brand_name'],
+
+            'category_id' => $validated['category_id'],
+
+            'dosage_form_id' => $validated['dosage_form_id'],
+
+            'strength' => $validated['strength'],
+
+            'barcode' => $validated['barcode'] ?? null,
+
+            'base_unit' => $validated['base_unit'],
+
+            'pack_unit' => $validated['pack_unit'],
+
+            'units_per_pack' => $validated['units_per_pack'],
+
+            'reorder_level' => $validated['reorder_level'],
+
             'status' => 1,
-            'created_by' => Auth::id()
+
+            'created_by' => $request->user()->id,
+
         ]);
 
         return redirect()
-                ->route('medicines.index')
-                ->with('success', 'Medicine created successfully');
+            ->route('medicines.index')
+            ->with('success', 'Medicine created successfully');
     }
 
     /**
-     * Display the specified resource.
+     * Display the specified medicine.
+     *
+     * The show page is not currently implemented.
      */
     public function show(string $id)
     {
@@ -77,66 +166,131 @@ class MedicineController extends Controller
     }
 
     /**
-     * Show the form for editing the specified resource.
+     * Show the form for editing a medicine.
      */
-    public function edit(Medicine $medicine)
+    public function edit(Request $request, string $id)
     {
+        $pharmacyId = $this->activePharmacyId($request);
 
-        $categories = Category::all();
-        $dosage_forms = DosageForm::all();
-        return view('medicines.edit', compact('medicine','categories','dosage_forms'));
+        $medicine = $this->findMedicineForPharmacy(
+            $id,
+            $pharmacyId
+        );
+
+        $categories = Category::where('pharmacy_id', $pharmacyId)
+            ->orderBy('name')
+            ->get();
+
+        $dosage_forms = DosageForm::where('pharmacy_id', $pharmacyId)
+            ->orderBy('name')
+            ->get();
+
+        return view('medicines.edit', compact(
+            'medicine',
+            'categories',
+            'dosage_forms'
+        ));
     }
 
     /**
-     * Update the specified resource in storage.
+     * Update a medicine belonging to the active pharmacy.
      */
-    public function update(Request $request, Medicine $medicine)
+    public function update(Request $request, string $id)
     {
-        $request->validate([
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $medicine = $this->findMedicineForPharmacy(
+            $id,
+            $pharmacyId
+        );
+
+        $validated = $request->validate([
+
             'name' => ['required', 'string', 'max:255'],
+
             'generic_name' => ['required', 'string', 'max:255'],
+
             'brand_name' => ['required', 'string', 'max:255'],
-            'category_id' => ['required', 'exists:categories,id'],
-            'dosage_form_id' => ['required', 'exists:dosage_forms,id'],
+
+            'category_id' => [
+                'required',
+                'integer',
+                Rule::exists('categories', 'id')
+                    ->where(fn ($query) => $query->where('pharmacy_id', $pharmacyId)),
+            ],
+
+            'dosage_form_id' => [
+                'required',
+                'integer',
+                Rule::exists('dosage_forms', 'id')
+                    ->where(fn ($query) => $query->where('pharmacy_id', $pharmacyId)),
+            ],
+
             'strength' => ['required', 'string', 'max:255'],
+
             'barcode' => ['nullable', 'string', 'max:255'],
+
             'base_unit' => ['required', 'string', 'max:255'],
+
             'pack_unit' => ['required', 'string', 'max:255'],
+
             'units_per_pack' => ['required', 'integer', 'min:1'],
+
             'reorder_level' => ['required', 'integer', 'min:0'],
+
             'status' => ['required', 'boolean'],
+
         ]);
 
         $medicine->update([
-            'name' => $request->name,
-            'generic_name' => $request->generic_name,
-            'brand_name' => $request->brand_name,
-            'category_id' => $request->category_id,
-            'dosage_form_id' => $request->dosage_form_id,
-            'strength' => $request->strength,
-            'barcode' => $request->barcode,
-            'base_unit' => $request->base_unit,
-            'pack_unit' => $request->pack_unit,
-            'units_per_pack' => $request->units_per_pack,
-            'reorder_level' => $request->reorder_level,
-            'status' => $request->status,
+
+            'name' => $validated['name'],
+
+            'generic_name' => $validated['generic_name'],
+
+            'brand_name' => $validated['brand_name'],
+
+            'category_id' => $validated['category_id'],
+
+            'dosage_form_id' => $validated['dosage_form_id'],
+
+            'strength' => $validated['strength'],
+
+            'barcode' => $validated['barcode'] ?? null,
+
+            'base_unit' => $validated['base_unit'],
+
+            'pack_unit' => $validated['pack_unit'],
+
+            'units_per_pack' => $validated['units_per_pack'],
+
+            'reorder_level' => $validated['reorder_level'],
+
+            'status' => $validated['status'],
+
         ]);
 
         return redirect()
-                ->route('medicines.index')
-                ->with('success', 'Medicine updated successfully');
+            ->route('medicines.index')
+            ->with('success', 'Medicine updated successfully');
     }
 
     /**
-     * Remove the specified resource from storage.
+     * Delete a medicine belonging to the active pharmacy.
      */
-    public function destroy(Medicine $medicine)
+    public function destroy(Request $request, string $id)
     {
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $medicine = $this->findMedicineForPharmacy(
+            $id,
+            $pharmacyId
+        );
+
         $medicine->delete();
 
         return redirect()
-                ->route('medicines.index')
-                ->with('success', 'Medicine deleted successfully');
-            
+            ->route('medicines.index')
+            ->with('success', 'Medicine deleted successfully');
     }
 }

@@ -5,90 +5,137 @@ namespace App\Http\Controllers;
 use App\Models\Category;
 use App\Models\DosageForm;
 use Illuminate\Http\Request;
-use Illuminate\Validation\Rules;
-use Illuminate\Http\RedirectResponse;
+use Illuminate\Validation\Rule;
 
 class CategoryController extends Controller
 {
-    /**
-     * Display a listing of the resource.
-     */
-    public function index()
+    private function activePharmacyId(Request $request): int
     {
-        $dosage_forms = DosageForm::latest()->get();
-        $categories = Category::latest()->get();
-        return view('category.index', compact('categories','dosage_forms'));
+        $pharmacy = $request->attributes->get('activePharmacy');
+
+        abort_unless($pharmacy, 403, 'No active pharmacy selected.');
+
+        return (int) $pharmacy->id;
     }
 
-    /**
-     * Show the form for creating a new resource.
-     */
+    private function findCategory(string $id, int $pharmacyId): Category
+    {
+        return Category::where('pharmacy_id', $pharmacyId)
+            ->findOrFail($id);
+    }
+
+    public function index(Request $request)
+    {
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $categories = Category::where('pharmacy_id', $pharmacyId)
+            ->latest()
+            ->get();
+
+        $dosage_forms = DosageForm::where('pharmacy_id', $pharmacyId)
+            ->latest()
+            ->get();
+
+        return view('category.index', compact('categories', 'dosage_forms'));
+    }
+
     public function create()
     {
-        //
+        return redirect()->route('categories.index');
     }
 
-    /**
-     * Store a newly created resource in storage.
-     */
-    public function store(Request $request) 
+    public function store(Request $request)
     {
-        $request->validate([
-            'name' => ['required', 'string', 'max:255', 'unique:categories,name']
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $validated = $request->validate([
+            'name' => [
+                'required',
+                'string',
+                'max:255',
+                Rule::unique('categories', 'name')
+                    ->where('pharmacy_id', $pharmacyId),
+            ],
         ]);
 
-        $category = Category::create([
-            'name' => $request->name
+        Category::create([
+            'pharmacy_id' => $pharmacyId,
+            'name' => $validated['name'],
         ]);
 
-        return redirect()->route('categories.index')->with('success', 'Category Create Successfully');
+        return redirect()
+            ->route('categories.index')
+            ->with('success', 'Category Created Successfully');
     }
 
-    /**
-     * Display the specified resource.
-     */
     public function show(string $id)
     {
         //
     }
 
-    /**
-     * Show the form for editing the specified resource.
-     */
-    public function edit(Category $category)
+    public function edit(Request $request, string $id)
     {
-        return view('category.index', compact('category'));
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $category = $this->findCategory($id, $pharmacyId);
+
+        $categories = Category::where('pharmacy_id', $pharmacyId)
+            ->latest()
+            ->get();
+
+        $dosage_forms = DosageForm::where('pharmacy_id', $pharmacyId)
+            ->latest()
+            ->get();
+
+        return view('category.index', compact(
+            'category',
+            'categories',
+            'dosage_forms'
+        ));
     }
 
-    /**
-     * Update the specified resource in storage.
-     */
-    public function update(Request $request, Category $category)
+    public function update(Request $request, string $id)
     {
-        $request->validate([
-            'name'=>['required', 'string', 'max:255', 'unique:categories,name,'.$category->id],
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $category = $this->findCategory($id, $pharmacyId);
+
+        $validated = $request->validate([
+            'name' => [
+                'required',
+                'string',
+                'max:255',
+                Rule::unique('categories', 'name')
+                    ->where('pharmacy_id', $pharmacyId)
+                    ->ignore($category->id),
+            ],
         ]);
 
         $category->update([
-            'name'=>$request->name
+            'name' => $validated['name'],
         ]);
 
-        return redirect()->route('categories.index')->with('success','Category Updated Successfully');
+        return redirect()
+            ->route('categories.index')
+            ->with('success', 'Category Updated Successfully');
     }
 
-    /**
-     * Remove the specified resource from storage.
-     */
-    public function destroy(Category $category)
+    public function destroy(Request $request, string $id)
     {
+        $pharmacyId = $this->activePharmacyId($request);
 
-        // Prevent delete if category in use
-        if($category->medicines()->exists()){
-            return redirect()->route('categories.index')->with('error', 'Opps! Cannot delete category in use.');
+        $category = $this->findCategory($id, $pharmacyId);
+
+        if ($category->medicines()->exists()) {
+            return redirect()
+                ->route('categories.index')
+                ->with('error', 'Cannot delete category in use.');
         }
 
         $category->delete();
 
-        return redirect()->route('categories.index')->with('success', 'Category Deleted');
+        return redirect()
+            ->route('categories.index')
+            ->with('success', 'Category Deleted Successfully');
     }
 }
