@@ -639,12 +639,22 @@ class AccountingContoller extends Controller
 
     public function dashboard(Request $request)
     {
+
         // Validate filters
         $validated = $request->validate([
             'month' => ['nullable', 'date_format:Y-m'],
             'from_date' => ['nullable', 'date'],
             'to_date' => ['nullable', 'date'],
         ]);
+
+
+        $activePharmacy = $request->attributes->get('activePharmacy');
+
+        if (!$activePharmacy) {
+            abort(403, 'No active pharmacy selected.');
+        }
+
+        $pharmacyId = $activePharmacy->id;
 
         /*
         |--------------------------------------------------------------------------
@@ -696,10 +706,8 @@ class AccountingContoller extends Controller
         |--------------------------------------------------------------------------
         */
 
-        $paymentQuery = PaymentReconciliation::whereBetween(
-            'reconciliation_date',
-            [$startDate, $endDate]
-        );
+        $paymentQuery = PaymentReconciliation::where('pharmacy_id', $pharmacyId)
+                        ->whereBetween('reconciliation_date', [$startDate, $endDate]);
 
         $paymentStats = [
             'total' => (clone $paymentQuery)->count(),
@@ -724,10 +732,8 @@ class AccountingContoller extends Controller
         |--------------------------------------------------------------------------
         */
 
-        $cashQuery = CashClosing::whereBetween(
-            'closing_date',
-            [$startDate, $endDate]
-        );
+        $cashQuery = CashClosing::where('pharmacy_id', $pharmacyId)
+                                ->whereBetween('closing_date', [$startDate, $endDate]);
 
         $cashStats = [
             'total' => (clone $cashQuery)->count(),
@@ -756,6 +762,7 @@ class AccountingContoller extends Controller
             'creator',
             'reviewer'
         ])
+            ->where('pharmacy_id', $pharmacyId)
             ->whereBetween('reconciliation_date', [$startDate, $endDate])
             ->orderByDesc('reconciliation_date')
             ->orderByDesc('id')
@@ -773,6 +780,7 @@ class AccountingContoller extends Controller
             'creator',
             'reviewer'
         ])
+            ->where('pharmacy_id', $pharmacyId)
             ->whereBetween('closing_date', [$startDate, $endDate])
             ->orderByDesc('closing_date')
             ->take(5)
