@@ -66,4 +66,11 @@ class User extends Authenticatable implements MustVerifyEmail
     {
         return $this->hasMany(PaymentReconciliation::class, 'reviewed_by');
     }
+
+    public function pharmacies(): BelongsToMany
+    {
+        return $this->belongsToMany(Pharmacy::class)
+            ->withPivot('is_active')
+            ->withTimestamps();
+    }
 }
