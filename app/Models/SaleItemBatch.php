@@ -7,8 +7,9 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class SaleItemBatch extends Model
 {
-     protected $fillable = [
-        'sale_item_id',
+    protected $fillable = [
+        'pharmacy_id',
+        'sale_id',
         'medicine_batch_id',
         'quantity',
         'unit_price',
@@ -19,13 +20,18 @@ class SaleItemBatch extends Model
         'unit_price' => 'decimal:2',
     ];
 
+    public function pharmacy(): BelongsTo
+    {
+        return $this->belongsTo(Pharmacy::class);
+    }
+
     public function saleItem(): BelongsTo
     {
-        return $this->belongsTo(SaleItem::class);
+        return $this->belongsTo(SaleItem::class, 'sale_id');
     }
 
     public function medicineBatch(): BelongsTo
     {
-        return $this->belongsTo(MedicineBatch::class);
+        return $this->belongsTo(MedicineBatch::class, 'medicine_batch_id');
     }
 }

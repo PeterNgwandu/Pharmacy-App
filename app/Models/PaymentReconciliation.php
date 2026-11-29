@@ -10,14 +10,14 @@ class PaymentReconciliation extends Model
     public const METHODS = [
         'CASH',
         'BANK',
-        'LIPA_HAPA'
+        'LIPA_HAPA',
     ];
 
     public const STATUSES = [
         'draft',
         'submitted',
         'approved',
-        'rejected'
+        'rejected',
     ];
 
     public const TRANSACTION_TYPES = [
@@ -26,6 +26,7 @@ class PaymentReconciliation extends Model
     ];
 
     protected $fillable = [
+        'pharmacy_id',
         'reconciliation_date',
         'payment_method',
         'transaction_type',
@@ -51,6 +52,11 @@ class PaymentReconciliation extends Model
         'reviewed_at' => 'datetime',
     ];
 
+    public function pharmacy(): BelongsTo
+    {
+        return $this->belongsTo(Pharmacy::class);
+    }
+
     public function creator(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by');
@@ -64,29 +70,29 @@ class PaymentReconciliation extends Model
     // Calculate verified amount minus system amount
     public function calculateVariance(): ?float
     {
-        if ($this->verified_amount === null){
+        if ($this->verified_amount === null) {
             return null;
         }
 
-        return (float) $this->verified_amount - (float) $this->system_amount;
+        return (float) $this->verified_amount
+            - (float) $this->system_amount;
     }
 
     // Classify reconciliation results
     public function getVarianceTypeAttribute(): string
     {
-        if ($this->variance === null){
+        if ($this->variance === null) {
             return 'Pending Verification';
         }
 
-        if ($this->variance < 0) {
+        if ((float) $this->variance < 0) {
             return 'Shortfall';
         }
 
-        if ($this->variance > 0) {
+        if ((float) $this->variance > 0) {
             return 'Excess';
         }
 
         return 'Matched';
     }
-
 }

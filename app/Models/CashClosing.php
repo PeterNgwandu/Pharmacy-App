@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 class CashClosing extends Model
 {
     protected $fillable = [
+        'pharmacy_id',
         'closing_date',
         'opening_cash',
         'cash_sales',
@@ -24,7 +25,6 @@ class CashClosing extends Model
         'reviewed_by',
         'submitted_at',
         'reviewed_at',
-
     ];
 
     protected $casts = [
@@ -38,8 +38,13 @@ class CashClosing extends Model
         'actual_cash' => 'decimal:2',
         'variance' => 'decimal:2',
         'submitted_at' => 'datetime',
-        'reviewed_at' => 'datetime'
+        'reviewed_at' => 'datetime',
     ];
+
+    public function pharmacy(): BelongsTo
+    {
+        return $this->belongsTo(Pharmacy::class);
+    }
 
     public function creator(): BelongsTo
     {
@@ -51,38 +56,38 @@ class CashClosing extends Model
         return $this->belongsTo(User::class, 'reviewed_by');
     }
 
-    // Calculate Expected cash balance
+    // Calculate expected cash balance
     public function calculateExpectedCash(): float
     {
-        return    (float) $this->opening_cash
-                + (float) $this->cash_sales
-                + (float) $this->other_cash_in
-                - (float) $this->other_cash_out
-                - (float) $this->cash_payments;
+        return (float) $this->opening_cash
+            + (float) $this->cash_sales
+            + (float) $this->other_cash_in
+            - (float) $this->other_cash_out
+            - (float) $this->cash_payments;
     }
 
     // Calculate variance between actual and expected cash
     public function calculateVariance(): ?float
     {
-        if($this->actual_cash === null){
+        if ($this->actual_cash === null) {
             return null;
         }
 
         return (float) $this->actual_cash - $this->calculateExpectedCash();
     }
 
-    // Return a readable variance clasiffication
+    // Return a readable variance classification
     public function getVarianceTypeAttribute(): string
     {
-        if($this->variance === null){
+        if ($this->variance === null) {
             return 'Not Counted';
         }
 
-        if((float) $this->variance < 0){
+        if ((float) $this->variance < 0) {
             return 'Shortage';
         }
 
-        if((float) $this->variance > 0){
+        if ((float) $this->variance > 0) {
             return 'Surplus';
         }
 

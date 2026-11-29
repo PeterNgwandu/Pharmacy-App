@@ -8,21 +8,28 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 class SupplierPayment extends Model
 {
     protected $fillable = [
+        'pharmacy_id',
         'purchase_id',
         'amount',
         'payment_method',
         'payment_reference',
         'payment_date',
         'notes',
-        'created_by'
+        'created_by',
     ];
 
     protected $casts = [
         'amount' => 'decimal:2',
-        'payment_date' => 'date'
+        'payment_date' => 'date',
     ];
 
-    // Purchases associated with this payment
+    // Supplier payment belongs to one pharmacy
+    public function pharmacy(): BelongsTo
+    {
+        return $this->belongsTo(Pharmacy::class);
+    }
+
+    // Payment belongs to one purchase
     public function purchase(): BelongsTo
     {
         return $this->belongsTo(Purchase::class);

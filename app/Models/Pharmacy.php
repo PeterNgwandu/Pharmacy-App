@@ -16,9 +16,18 @@ class Pharmacy extends Model
         'is_active',
     ];
 
+    protected $casts = [
+        'is_active' => 'boolean',
+    ];
+
     public function users(): BelongsToMany
     {
-        return $this->belongsToMany(User::class)
+        return $this->belongsToMany(
+            User::class,
+            'pharmacy_user',
+            'pharmacy_id',
+            'user_id'
+        )
             ->withPivot('is_active')
             ->withTimestamps();
     }
