@@ -9,17 +9,44 @@ use Illuminate\Support\Facades\Auth;
 class SupplierController extends Controller
 {
     /**
-     * Display a listing of the resource.
+     * Get the active pharmacy ID.
      */
-    public function index()
+    private function activePharmacyId(Request $request): int
     {
-        $suppliers = Supplier::with('creator')->latest()->get();
+        $pharmacy = $request->attributes->get('activePharmacy');
+
+        abort_if(!$pharmacy, 403, 'No active pharmacy selected.');
+
+        return $pharmacy->id;
+    }
+
+    /**
+     * Find a supplier belonging to the active pharmacy.
+     */
+    private function findSupplier(Request $request, Supplier $supplier): Supplier
+    {
+        return Supplier::where('pharmacy_id', $this->activePharmacyId($request))
+            ->whereKey($supplier->id)
+            ->firstOrFail();
+    }
+
+    /**
+     * Display suppliers for the active pharmacy.
+     */
+    public function index(Request $request)
+    {
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $suppliers = Supplier::with('creator')
+            ->where('pharmacy_id', $pharmacyId)
+            ->latest()
+            ->get();
 
         return view('suppliers.index', compact('suppliers'));
     }
 
     /**
-     * Show the form for creating a new resource.
+     * Show the create form.
      */
     public function create()
     {
@@ -27,11 +54,13 @@ class SupplierController extends Controller
     }
 
     /**
-     * Store a newly created resource in storage.
+     * Store a supplier under the active pharmacy.
      */
     public function store(Request $request)
     {
-         $validated = $request->validate([
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'phone' => ['nullable', 'string', 'max:50'],
             'email' => ['nullable', 'email', 'max:255'],
@@ -39,6 +68,7 @@ class SupplierController extends Controller
         ]);
 
         Supplier::create([
+            'pharmacy_id' => $pharmacyId,
             'name' => $validated['name'],
             'phone' => $validated['phone'] ?? null,
             'email' => $validated['email'] ?? null,
@@ -48,8 +78,8 @@ class SupplierController extends Controller
         ]);
 
         return redirect()
-                ->route('suppliers.index')
-                ->with('success', 'Supplier create successfully');
+            ->route('suppliers.index')
+            ->with('success', 'Supplier created successfully.');
     }
 
     /**
@@ -61,18 +91,22 @@ class SupplierController extends Controller
     }
 
     /**
-     * Show the form for editing the specified resource.
+     * Show the edit form.
      */
-    public function edit(Supplier $supplier)
+    public function edit(Request $request, Supplier $supplier)
     {
+        $supplier = $this->findSupplier($request, $supplier);
+
         return view('suppliers.edit', compact('supplier'));
     }
 
     /**
-     * Update the specified resource in storage.
+     * Update a supplier belonging to the active pharmacy.
      */
     public function update(Request $request, Supplier $supplier)
     {
+        $supplier = $this->findSupplier($request, $supplier);
+
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'phone' => ['nullable', 'string', 'max:50'],
@@ -83,33 +117,35 @@ class SupplierController extends Controller
 
         $supplier->update([
             'name' => $validated['name'],
-            'phone' => $validated['phone'],
-            'email' => $validated['email'],
-            'address' => $validated['address'],
-            'status' => $validated['status']
+            'phone' => $validated['phone'] ?? null,
+            'email' => $validated['email'] ?? null,
+            'address' => $validated['address'] ?? null,
+            'status' => $validated['status'],
         ]);
 
         return redirect()
-                ->route('suppliers.index')
-                ->with('success', 'Supplier details updated successfully');
-
+            ->route('suppliers.index')
+            ->with('success', 'Supplier details updated successfully.');
     }
 
     /**
-     * Remove the specified resource from storage.
+     * Delete a supplier belonging to the active pharmacy.
      */
-    public function destroy(Supplier $supplier)
+    public function destroy(Request $request, Supplier $supplier)
     {
-        // if ($supplier->purchases()->exists()){
-        //     return redirect()
-        //             ->route('suppliers.index')
-        //             ->with('error', 'This supplier cannot be deleted because it has purchase records.');
-        // }
+        $supplier = $this->findSupplier($request, $supplier);
+
+        // Prevent deletion if the supplier has purchase records.
+        if ($supplier->purchases()->exists()) {
+            return redirect()
+                ->route('suppliers.index')
+                ->with('error', 'This supplier cannot be deleted because it has purchase records.');
+        }
 
         $supplier->delete();
 
         return redirect()
-                ->route('suppliers.index')
-                ->with('success', 'Supplier deleted successfully.');
+            ->route('suppliers.index')
+            ->with('success', 'Supplier deleted successfully.');
     }
 }

@@ -2,125 +2,129 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Medicine;
-use Illuminate\Http\Request;
-use App\Models\StockMovement;
 use App\Models\MedicineBatch;
-use Illuminate\Support\Facades\DB;
+use App\Models\StockMovement;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
-
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class StockMovementController extends Controller
 {
-    public function index ()
+    private function activePharmacyId(Request $request): int
     {
-        $stockMovements = StockMovement::with(['medicine', 'medicineBatch', 'creator'])->latest()->get();
+        $pharmacy = $request->attributes->get('activePharmacy');
+
+        abort_unless($pharmacy, 403, 'No active pharmacy selected.');
+
+        return (int) $pharmacy->id;
+    }
+
+    public function index(Request $request)
+    {
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $stockMovements = StockMovement::with([
+                'medicine',
+                'medicineBatch',
+                'creator'
+            ])
+            ->where('pharmacy_id', $pharmacyId)
+            ->latest()
+            ->get();
+
         return view('stock_movements.index', compact('stockMovements'));
     }
 
-    public function createAdjustment()
+    public function createAdjustment(Request $request)
     {
+        $pharmacyId = $this->activePharmacyId($request);
+
         $batches = MedicineBatch::with('medicine')
-                    ->where('status', true)
-                    // ->where('quantity', '>', 0)
-                    ->orderByDesc('expires_at', 'asc')
-                    ->get();
+            ->where('pharmacy_id', $pharmacyId)
+            ->where('status', true)
+            ->orderBy('expires_at', 'asc')
+            ->get();
 
         return view('stock_movements.adjustment', compact('batches'));
     }
 
     public function adjustmentStore(Request $request)
     {
-        $request->validate([
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $validated = $request->validate([
             'medicine_batch_id' => [
                 'required',
-                'exists:medicine_batches,id'
+                Rule::exists('medicine_batches', 'id')
+                    ->where('pharmacy_id', $pharmacyId),
             ],
-
             'adjustment_type' => [
                 'required',
-                'in:increase,decrease'
+                'in:increase,decrease',
             ],
-
             'quantity' => [
                 'required',
                 'numeric',
-                'min:1'
+                'min:1',
             ],
-
             'notes' => [
                 'required',
                 'string',
-                'max:1000'
+                'max:1000',
             ],
         ]);
 
-        DB::transaction(function() use ($request){
+        DB::transaction(function () use ($validated, $pharmacyId) {
 
-            $medicineBatch = MedicineBatch::lockForUpdate()
-                                ->findOrFail($request->medicine_batch_id);
-            
-            $quantity = $request->quantity;
+            // Lock the pharmacy row to serialize reference generation
+            // for adjustments within this pharmacy.
+            DB::table('pharmacies')
+                ->where('id', $pharmacyId)
+                ->lockForUpdate()
+                ->first();
 
-            // Determine Adjustment
+            // Retrieve and lock the batch within the active pharmacy.
+            $medicineBatch = MedicineBatch::where('pharmacy_id', $pharmacyId)
+                ->lockForUpdate()
+                ->findOrFail($validated['medicine_batch_id']);
 
-            if($request->adjustment_type === 'increase'){
+            $quantity = $validated['quantity'];
+
+            if ($validated['adjustment_type'] === 'increase') {
 
                 $movementQuantity = $quantity;
-
                 $newQuantity = $medicineBatch->quantity + $quantity;
-
-            }else {
-
-                // Prevent Negative Stock
-                if($quantity > $medicineBatch->quantity){
-
-                    throw \Illuminate\Validation\ValidationException::withMessages([
-                        'quantity' => 'Adjustment quantity cannot be greater than current stock.'
-                    ]);
-
-                }
-
-                $movementQuantity = -$quantity;
-
-                $newQuantity = $medicineBatch->quantity - $quantity;
-
-            }
-
-            // Update Batch Quantity
-
-            $medicineBatch->update([
-                'quantity' => $newQuantity
-            ]);
-
-            // Generate Adjustment Reference
-
-            $month = now()->format('Ym');
-
-            $lastMovement = StockMovement::where(
-                'reference',
-                'like',
-                "ADJ-$month-%"
-            )
-            ->orderBy('id', 'desc')
-            ->first();
-
-
-            if ($lastMovement) {
-
-                $lastNumber = (int) substr(
-                    $lastMovement->reference,
-                    -3
-                );
-
-                $nextNumber = $lastNumber + 1;
 
             } else {
 
-                $nextNumber = 1;
+                if ($quantity > $medicineBatch->quantity) {
+                    throw ValidationException::withMessages([
+                        'quantity' => 'Adjustment quantity cannot be greater than current stock.',
+                    ]);
+                }
 
+                $movementQuantity = -$quantity;
+                $newQuantity = $medicineBatch->quantity - $quantity;
             }
 
+            // Update batch quantity.
+            $medicineBatch->update([
+                'quantity' => $newQuantity,
+            ]);
+
+            // Generate pharmacy-specific adjustment reference.
+            $month = now()->format('Ym');
+
+            $lastMovement = StockMovement::where('pharmacy_id', $pharmacyId)
+                ->where('reference', 'like', "ADJ-$month-%")
+                ->orderBy('id', 'desc')
+                ->first();
+
+            $nextNumber = $lastMovement
+                ? ((int) substr($lastMovement->reference, -3)) + 1
+                : 1;
 
             $reference = 'ADJ-' . $month . '-' . str_pad(
                 $nextNumber,
@@ -129,23 +133,21 @@ class StockMovementController extends Controller
                 STR_PAD_LEFT
             );
 
-            // Create Stock Movement
-
+            // Record the stock movement.
             StockMovement::create([
+                'pharmacy_id' => $pharmacyId,
                 'medicine_id' => $medicineBatch->medicine_id,
                 'medicine_batch_id' => $medicineBatch->id,
                 'type' => 'ADJUSTMENT',
                 'quantity' => $movementQuantity,
                 'reference' => $reference,
-                'notes' => $request->notes,
-                'created_by' => Auth::user()->id
+                'notes' => $validated['notes'],
+                'created_by' => Auth::id(),
             ]);
-
         });
 
         return redirect()
-                ->route('stock_movement.listings')
-                ->with('success', 'Stock adjustment completed successfully');
-
+            ->route('stock_movement.listings')
+            ->with('success', 'Stock adjustment completed successfully');
     }
 }

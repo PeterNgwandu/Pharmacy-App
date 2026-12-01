@@ -11,93 +11,140 @@ use App\Models\Supplier;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 class PurchaseController extends Controller
 {
+    private function activePharmacyId(Request $request): int
+    {
+        $pharmacy = $request->attributes->get('activePharmacy');
+
+        abort_unless($pharmacy, 403, 'No active pharmacy selected.');
+
+        return (int) $pharmacy->id;
+    }
+
+    private function findPurchase(string $id, int $pharmacyId): Purchase
+    {
+        return Purchase::where('pharmacy_id', $pharmacyId)
+            ->findOrFail($id);
+    }
+
     public function index(Request $request)
     {
+        $pharmacyId = $this->activePharmacyId($request);
+
         $purchases = Purchase::with([
-            'supplier',
-            'creator',
-            'items'
-        ])
-        ->when($request->search, function ($query) use ($request) {
-            $query->where(function ($q) use ($request) {
-                $q->where(
-                    'purchase_number',
-                    'like',
-                    '%' . $request->search . '%'
-                )
-                ->orWhereHas('supplier', function ($supplierQuery) use ($request) {
-                    $supplierQuery->where(
-                        'name',
+                'supplier',
+                'creator',
+                'items',
+            ])
+            ->where('pharmacy_id', $pharmacyId)
+            ->when($request->search, function ($query) use ($request) {
+                $query->where(function ($q) use ($request) {
+                    $q->where(
+                        'purchase_number',
                         'like',
                         '%' . $request->search . '%'
-                    );
+                    )
+                    ->orWhereHas('supplier', function ($supplierQuery) use ($request) {
+                        $supplierQuery->where(
+                            'name',
+                            'like',
+                            '%' . $request->search . '%'
+                        );
+                    });
                 });
-            });
-        })
-        ->when($request->from_date, function ($query) use ($request) {
-            $query->whereDate(
-                'purchase_date',
-                '>=',
-                $request->from_date
-            );
-        })
-        ->when($request->to_date, function ($query) use ($request) {
-            $query->whereDate(
-                'purchase_date',
-                '<=',
-                $request->to_date
-            );
-        })
-        ->latest()
-        ->paginate(10)
-        ->withQueryString();
+            })
+            ->when($request->from_date, function ($query) use ($request) {
+                $query->whereDate(
+                    'purchase_date',
+                    '>=',
+                    $request->from_date
+                );
+            })
+            ->when($request->to_date, function ($query) use ($request) {
+                $query->whereDate(
+                    'purchase_date',
+                    '<=',
+                    $request->to_date
+                );
+            })
+            ->latest()
+            ->paginate(10)
+            ->withQueryString();
 
         return view('purchases.index', compact('purchases'));
     }
 
-    public function create()
+    public function create(Request $request)
     {
-        $suppliers = Supplier::where('status', true)->orderBy('name')->get();
-        $medicines = Medicine::where('status', true)->orderBy('name')->get();
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $suppliers = Supplier::where('pharmacy_id', $pharmacyId)
+            ->where('status', true)
+            ->orderBy('name')
+            ->get();
+
+        $medicines = Medicine::where('pharmacy_id', $pharmacyId)
+            ->where('status', true)
+            ->orderBy('name')
+            ->get();
 
         return view('purchases.create', compact('suppliers', 'medicines'));
     }
 
-    public function show(Purchase $purchase)
+    public function show(Request $request, string $id)
     {
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $purchase = $this->findPurchase($id, $pharmacyId);
+
         $purchase->load([
             'supplier',
             'creator',
             'items.medicine',
-            'payments.creator'
+            'payments.creator',
         ]);
 
         $totalPaid = $purchase->payments->sum('amount');
 
-        $outstandingBalance = max(0, round( (float) $purchase->total_amount - (float) $totalPaid, 2));
+        $outstandingBalance = max(
+            0,
+            round(
+                (float) $purchase->total_amount - (float) $totalPaid,
+                2
+            )
+        );
 
-        if($totalPaid <= 0){
+        if ($totalPaid <= 0) {
             $paymentStatus = 'Unpaid';
-        }elseif($outstandingBalance > 0){
+        } elseif ($outstandingBalance > 0) {
             $paymentStatus = 'Partially Paid';
-        }else{
+        } else {
             $paymentStatus = 'Paid';
         }
 
-        return view('purchases.show', compact('purchase', 'totalPaid', 'outstandingBalance', 'paymentStatus'));
+        return view('purchases.show', compact(
+            'purchase',
+            'totalPaid',
+            'outstandingBalance',
+            'paymentStatus'
+        ));
     }
 
     public function store(Request $request)
     {
+        $pharmacyId = $this->activePharmacyId($request);
+
         $validated = $request->validate([
             'supplier_id' => [
                 'required',
                 'integer',
-                'exists:suppliers,id',
+                Rule::exists('suppliers', 'id')
+                    ->where('pharmacy_id', $pharmacyId)
+                    ->where('status', true),
             ],
 
             'purchase_date' => [
@@ -114,7 +161,9 @@ class PurchaseController extends Controller
             'items.*.medicine_id' => [
                 'required',
                 'integer',
-                'exists:medicines,id',
+                Rule::exists('medicines', 'id')
+                    ->where('pharmacy_id', $pharmacyId)
+                    ->where('status', true),
             ],
 
             'items.*.batch_number' => [
@@ -152,142 +201,79 @@ class PurchaseController extends Controller
             ],
         ]);
 
-        /*
-        |--------------------------------------------------------------------------
-        | Check Supplier
-        |--------------------------------------------------------------------------
-        */
-
-        $supplier = Supplier::where('id', $validated['supplier_id'])
-            ->where('status', true)
-            ->first();
-
-        if (!$supplier) {
-            return back()
-                ->withInput()
-                ->withErrors([
-                    'supplier_id' => 'The selected supplier is inactive or does not exist.',
-                ]);
-        }
-
-        DB::beginTransaction();
-
         try {
+            $purchase = DB::transaction(function () use ($validated, $pharmacyId) {
 
-            /*
-            |--------------------------------------------------------------------------
-            | Calculate Grand Total
-            |--------------------------------------------------------------------------
-            */
+                // Serialize purchase-number generation per pharmacy.
+                DB::table('pharmacies')
+                    ->where('id', $pharmacyId)
+                    ->lockForUpdate()
+                    ->first();
 
-            $grandTotal = 0;
+                $grandTotal = 0;
 
-            foreach ($validated['items'] as $item) {
+                foreach ($validated['items'] as $item) {
+                    $grandTotal +=
+                        $item['quantity'] * $item['purchase_price'];
+                }
 
-                $subtotal =
-                    $item['quantity'] *
-                    $item['purchase_price'];
+                // Generate a purchase number independently per pharmacy.
+                $lastPurchase = Purchase::where('pharmacy_id', $pharmacyId)
+                    ->orderByDesc('id')
+                    ->first();
 
-                $grandTotal += $subtotal;
-            }
+                $lastNumber = $lastPurchase
+                    ? (int) substr($lastPurchase->purchase_number, -6)
+                    : 0;
 
-
-            /*
-            |--------------------------------------------------------------------------
-            | Generate Purchase Number
-            |--------------------------------------------------------------------------
-            */
-
-            $lastPurchase = Purchase::latest('id')->first();
-
-            $nextNumber = $lastPurchase
-                ? $lastPurchase->id + 1
-                : 1;
-
-            $purchaseNumber =
-                'PUR-' . str_pad(
-                    $nextNumber,
+                $purchaseNumber = 'PUR-' . str_pad(
+                    $lastNumber + 1,
                     6,
                     '0',
                     STR_PAD_LEFT
                 );
 
-
-            /*
-            |--------------------------------------------------------------------------
-            | Create Purchase
-            |--------------------------------------------------------------------------
-            */
-
-            $purchase = Purchase::create([
-                'supplier_id' => $validated['supplier_id'],
-                'purchase_number' => $purchaseNumber,
-                'purchase_date' => $validated['purchase_date'],
-                'total_amount' => $grandTotal,
-                'status' => 'Pending',
-                'created_by' => Auth::id(),
-            ]);
-
-
-            /*
-            |--------------------------------------------------------------------------
-            | Create Purchase Items
-            |--------------------------------------------------------------------------
-            */
-
-            foreach ($validated['items'] as $item) {
-
-                $subtotal =
-                    $item['quantity'] *
-                    $item['purchase_price'];
-
-                PurchaseItem::create([
-                    'purchase_id' => $purchase->id,
-
-                    'medicine_id' => $item['medicine_id'],
-
-                    // Optional Supplier/Manufacturer Batch Number
-                    'batch_number' => $item['batch_number'] ?? null,
-
-                    'manufactured_at' =>
-                        $item['manufactured_at'] ?? null,
-
-                    'expires_at' =>
-                        $item['expires_at'],
-
-                    'quantity' =>
-                        $item['quantity'],
-
-                    'purchase_price' =>
-                        $item['purchase_price'],
-
-                    'selling_price' =>
-                        $item['selling_price'],
-
-                    'subtotal' =>
-                        $subtotal,
+                // Create purchase.
+                $purchase = Purchase::create([
+                    'pharmacy_id' => $pharmacyId,
+                    'supplier_id' => $validated['supplier_id'],
+                    'purchase_number' => $purchaseNumber,
+                    'purchase_date' => $validated['purchase_date'],
+                    'total_amount' => $grandTotal,
+                    'status' => 'Pending',
+                    'created_by' => Auth::id(),
                 ]);
-            }
 
+                // Create purchase items.
+                foreach ($validated['items'] as $item) {
 
-            /*
-            |--------------------------------------------------------------------------
-            | Commit Transaction
-            |--------------------------------------------------------------------------
-            */
+                    $subtotal =
+                        $item['quantity'] * $item['purchase_price'];
 
-            DB::commit();
+                    PurchaseItem::create([
+                        'pharmacy_id' => $pharmacyId,
+                        'purchase_id' => $purchase->id,
+                        'medicine_id' => $item['medicine_id'],
+                        'batch_number' => $item['batch_number'] ?? null,
+                        'manufactured_at' => $item['manufactured_at'] ?? null,
+                        'expires_at' => $item['expires_at'],
+                        'quantity' => $item['quantity'],
+                        'purchase_price' => $item['purchase_price'],
+                        'selling_price' => $item['selling_price'],
+                        'subtotal' => $subtotal,
+                    ]);
+                }
+
+                return $purchase;
+            });
 
             return redirect()
                 ->route('purchases.show', $purchase->id)
-                ->with(
-                    'success',
-                    'Purchase created successfully.'
-                );
+                ->with('success', 'Purchase created successfully.');
 
         } catch (\Throwable $e) {
 
-            DB::rollBack();
+            report($e);
 
             return back()
                 ->withInput()
@@ -298,146 +284,150 @@ class PurchaseController extends Controller
         }
     }
 
-    public function receive(Purchase $purchase)
+    public function receive(Request $request, string $id)
     {
-        // Prevent receiving purchase more than once
-        if($purchase->status !== 'Pending'){
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $purchase = $this->findPurchase($id, $pharmacyId);
+
+        if ($purchase->status !== 'Pending') {
             return redirect()
-                    ->route('purchases.show', $purchase->id)
-                    ->with('error', 'Only pending purchases can be received');
+                ->route('purchases.show', $purchase->id)
+                ->with('error', 'Only pending purchases can be received.');
         }
 
-        DB::transaction(function () use ($purchase) {
+        DB::transaction(function () use ($purchase, $pharmacyId) {
 
-            // Lock the purchase to prevent concurrent receiving.
-            $purchase = Purchase::whereKey($purchase->id)->lockForUpdate()->firstOrFail();
+            // Lock the pharmacy row to serialize batch number generation.
+            DB::table('pharmacies')
+                ->where('id', $pharmacyId)
+                ->lockForUpdate()
+                ->first();
 
-            // Check the status again after acquiring the lock.
-            if($purchase->status !== 'Pending'){
+            // Lock the purchase and verify its pharmacy again.
+            $purchase = Purchase::where('pharmacy_id', $pharmacyId)
+                ->whereKey($purchase->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($purchase->status !== 'Pending') {
                 throw ValidationException::withMessages([
                     'purchase' => 'This purchase has already been received or is no longer pending.',
                 ]);
             }
 
-            // Load all purchase items.
             $purchase->load('items.medicine');
 
-            if($purchase->items->isEmpty()){
+            if ($purchase->items->isEmpty()) {
                 throw ValidationException::withMessages([
-                     'purchase' => 'This purchase has no items to receive.',
+                    'purchase' => 'This purchase has no items to receive.',
                 ]);
             }
-
-
-            /*
-            |--------------------------------------------------------------------------
-            | Generate Pharmacy Batch Numbers and Receive Stock
-            |--------------------------------------------------------------------------
-            */
 
             foreach ($purchase->items as $item) {
 
-            $medicine = $item->medicine;
+                $medicine = $item->medicine;
 
-            if (!$medicine) {
-                throw ValidationException::withMessages([
-                    'purchase' => 'A medicine associated with this purchase could not be found.',
+                // Ensure the purchase item and medicine belong to this pharmacy.
+                if (
+                    !$medicine ||
+                    (int) $medicine->pharmacy_id !== $pharmacyId ||
+                    (int) $item->pharmacy_id !== $pharmacyId
+                ) {
+                    throw ValidationException::withMessages([
+                        'purchase' => 'A medicine associated with this purchase does not belong to the active pharmacy.',
+                    ]);
+                }
+
+                if (
+                    empty($medicine->units_per_pack) ||
+                    $medicine->units_per_pack < 1
+                ) {
+                    throw ValidationException::withMessages([
+                        'purchase' => "Invalid units per pack for {$medicine->name}.",
+                    ]);
+                }
+
+                if (
+                    !$item->expires_at ||
+                    $item->expires_at->lt(today())
+                ) {
+                    throw ValidationException::withMessages([
+                        'purchase' => "The expiry date for {$medicine->name} is invalid or has already passed.",
+                    ]);
+                }
+
+                // Generate pharmacy-specific inventory batch number.
+                $month = now()->format('Ym');
+                $prefix = "BNO-{$month}-";
+
+                $lastBatch = MedicineBatch::where('pharmacy_id', $pharmacyId)
+                    ->where('batch_number', 'like', "{$prefix}%")
+                    ->orderByDesc('id')
+                    ->first();
+
+                $lastNumber = $lastBatch
+                    ? (int) substr($lastBatch->batch_number, -3)
+                    : 0;
+
+                $nextNumber = $lastNumber + 1;
+
+                if ($nextNumber > 999) {
+                    throw ValidationException::withMessages([
+                        'purchase' => 'The monthly pharmacy batch-number limit has been reached.',
+                    ]);
+                }
+
+                $batchNumber = $prefix . str_pad(
+                    $nextNumber,
+                    3,
+                    '0',
+                    STR_PAD_LEFT
+                );
+
+                // Purchase quantity is in packs; stock is in base units.
+                $baseQuantity =
+                    (int) $item->quantity *
+                    (int) $medicine->units_per_pack;
+
+                // Create inventory batch.
+                $medicineBatch = MedicineBatch::create([
+                    'pharmacy_id' => $pharmacyId,
+                    'medicine_id' => $item->medicine_id,
+                    'batch_number' => $batchNumber,
+                    'supplier_batch_number' => $item->batch_number,
+                    'manufactured_at' => $item->manufactured_at,
+                    'expires_at' => $item->expires_at,
+                    'purchase_price' => $item->purchase_price,
+                    'selling_price' => $item->selling_price,
+                    'quantity' => $baseQuantity,
+                    'status' => true,
+                ]);
+
+                // Record incoming stock movement.
+                StockMovement::create([
+                    'pharmacy_id' => $pharmacyId,
+                    'medicine_id' => $item->medicine_id,
+                    'medicine_batch_id' => $medicineBatch->id,
+                    'type' => 'IN',
+                    'quantity' => $baseQuantity,
+                    'reference' => $batchNumber,
+                    'notes' => "Stock received from purchase {$purchase->purchase_number}",
+                    'created_by' => Auth::id(),
                 ]);
             }
 
-            if (
-                empty($medicine->units_per_pack) ||
-                $medicine->units_per_pack < 1
-            ) {
-                throw ValidationException::withMessages([
-                    'purchase' => "Invalid units per pack for {$medicine->name}.",
-                ]);
-            }
-
-            // Prevent receiving expired stock.
-            if (
-                !$item->expires_at ||
-                $item->expires_at->lt(today())
-            ) {
-                throw ValidationException::withMessages([
-                    'purchase' => "The expiry date for {$medicine->name} is invalid or has already passed.",
-                ]);
-            }
-
-            // Generate the pharmacy batch number using the existing format.
-            $month = now()->format('Ym');
-            $prefix = "BNO-{$month}-";
-
-            $lastBatch = MedicineBatch::where(
-                'batch_number',
-                'like',
-                "{$prefix}%"
-            )
-                ->orderByDesc('id')
-                ->lockForUpdate()
-                ->first();
-
-            $lastNumber = $lastBatch
-                ? (int) substr($lastBatch->batch_number, -3)
-                : 0;
-
-            $nextNumber = $lastNumber + 1;
-
-            // Three digits allow numbers 001 through 999.
-            if ($nextNumber > 999) {
-                throw ValidationException::withMessages([
-                    'purchase' => 'The monthly pharmacy batch-number limit has been reached.',
-                ]);
-            }
-
-            $batchNumber = $prefix . str_pad(
-                $nextNumber,
-                3,
-                '0',
-                STR_PAD_LEFT
-            );
-
-            // Purchase quantity is recorded in packs.
-            // Inventory quantity is recorded in base units.
-            $baseQuantity =
-                (int) $item->quantity *
-                (int) $medicine->units_per_pack;
-
-            // Create the pharmacy inventory batch.
-            $medicineBatch = MedicineBatch::create([
-                'medicine_id' => $item->medicine_id,
-                'batch_number' => $batchNumber,
-                'supplier_batch_number' => $item->batch_number,
-                'manufactured_at' => $item->manufactured_at,
-                'expires_at' => $item->expires_at,
-                'purchase_price' => $item->purchase_price,
-                'selling_price' => $item->selling_price,
-                'quantity' => $baseQuantity,
-                'status' => true,
-            ]);
-
-            // Record stock entering inventory.
-            StockMovement::create([
-                'medicine_id' => $item->medicine_id,
-                'medicine_batch_id' => $medicineBatch->id,
-                'type' => 'IN',
-                'quantity' => $baseQuantity,
-                'reference' => $batchNumber,
-                'notes' => "Stock received from purchase {$purchase->purchase_number}",
-                'created_by' => Auth::id(),
-            ]);
-            }
-
-            // Mark the purchase as received only after all items are processed.
+            // Mark purchase received after all items are processed.
             $purchase->update([
                 'status' => 'Received',
             ]);
-            
-
         });
 
         return redirect()
-                ->route('purchases.show', $purchase->id)
-                ->with('sucess', 'Purchase received successfully. Inventory batches and stock movements have been created.');
+            ->route('purchases.show', $purchase->id)
+            ->with(
+                'success',
+                'Purchase received successfully. Inventory batches and stock movements have been created.'
+            );
     }
 }
