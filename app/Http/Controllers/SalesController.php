@@ -7,94 +7,137 @@ use App\Models\MedicineBatch;
 use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Models\SaleItemBatch;
-use App\Models\User;
 use App\Models\StockMovement;
 use App\Models\Payment;
-use Exception;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Barryvdh\DomPDF\Facade\Pdf;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use Barryvdh\DomPDF\Facade\Pdf;
 
 class SalesController extends Controller
 {
+    /**
+     * Get active pharmacy ID from middleware.
+     */
+    private function activePharmacyId(Request $request): int
+    {
+        $pharmacy = $request->attributes->get('activePharmacy');
+
+        abort_unless($pharmacy, 403, 'No active pharmacy selected.');
+
+        return (int) $pharmacy->id;
+    }
+
+    /**
+     * Find a sale belonging to the active pharmacy.
+     */
+    private function findSale(string $id, int $pharmacyId): Sale
+    {
+        return Sale::where('pharmacy_id', $pharmacyId)
+            ->findOrFail($id);
+    }
+
+    /**
+     * Display sales for the active pharmacy.
+     */
     public function index(Request $request)
     {
-        $sales = Sale::with([
-            'creator',
-            'payment',
-            'items'
-        ])
+        $pharmacyId = $this->activePharmacyId($request);
 
-        // Invoice / General Search
-        ->when($request->search, function ($query) use ($request) {
-            $query->where(
-                'invoice_number',
-                'like',
-                '%' . $request->search . '%'
-            );
-        })
+        $sales = Sale::where('pharmacy_id', $pharmacyId)
+            ->with([
+                'creator',
+                'payment' => function ($query) use ($pharmacyId) {
+                    $query->where('pharmacy_id', $pharmacyId);
+                },
+                'items' => function ($query) use ($pharmacyId) {
+                    $query->where('pharmacy_id', $pharmacyId);
+                },
+            ])
 
-        // From Date
-        ->when($request->from_date, function ($query) use($request) {
-            $query->whereDate(
-                'created_at',
-                '>=',
-                $request->from_date
-            );
-        })
-
-        // To Date
-        ->when($request->to_date, function($query) use($request) {
-            $query->whereDate(
-                'created_at',
-                '<=',
-                $request->to_date
-            );
-        })
-
-        // Payment Method
-        ->when($request->payment_method, function ($query) use ($request) {
-
-            $query->whereHas('payment', function ($paymentQuery) use ($request) {
-
-                $paymentQuery->where(
-                    'payment_method',
-                    $request->payment_method
+            // Invoice search
+            ->when($request->search, function ($query) use ($request) {
+                $query->where(
+                    'invoice_number',
+                    'like',
+                    '%' . $request->search . '%'
                 );
+            })
 
-            });
+            // From date
+            ->when($request->from_date, function ($query) use ($request) {
+                $query->whereDate(
+                    'created_at',
+                    '>=',
+                    $request->from_date
+                );
+            })
 
-        })
-        
-        ->latest()
-        ->paginate(10)
-        ->withQueryString();
+            // To date
+            ->when($request->to_date, function ($query) use ($request) {
+                $query->whereDate(
+                    'created_at',
+                    '<=',
+                    $request->to_date
+                );
+            })
+
+            // Payment method
+            ->when($request->payment_method, function ($query) use ($request, $pharmacyId) {
+                $query->whereHas('payment', function ($paymentQuery) use ($request, $pharmacyId) {
+                    $paymentQuery
+                        ->where('pharmacy_id', $pharmacyId)
+                        ->where('payment_method', $request->payment_method);
+                });
+            })
+
+            ->latest()
+            ->paginate(10)
+            ->withQueryString();
 
         return view('sales.index', compact('sales'));
     }
 
-    public function create()
+    /**
+     * Display POS page.
+     */
+    public function create(Request $request)
     {
-        $medicines = Medicine::where('status', true)->orderBy('name')->get();
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $medicines = Medicine::where('pharmacy_id', $pharmacyId)
+            ->where('status', true)
+            ->orderBy('name')
+            ->get();
+
         return view('sales.create', compact('medicines'));
     }
 
+    /**
+     * Preview cart prices and FEFO allocations.
+     */
     public function preview(Request $request)
     {
-        $request->validate([
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $validated = $request->validate([
             'items' => ['required', 'array', 'min:1'],
+
             'items.*.medicine_id' => [
                 'required',
                 'integer',
-                'exists:medicines,id'
+                Rule::exists('medicines', 'id')
+                    ->where('pharmacy_id', $pharmacyId)
+                    ->where('status', true),
             ],
+
             'items.*.quantity' => [
                 'required',
                 'integer',
-                'min:1'
+                'min:1',
             ],
         ]);
 
@@ -102,13 +145,20 @@ class SalesController extends Controller
 
         $grandTotal = 0;
 
-        foreach ($request->items as $item) {
+        foreach ($validated['items'] as $item) {
 
-            $medicine = Medicine::findOrFail(
-                $item['medicine_id']
-            );
+            $medicine = Medicine::where('pharmacy_id', $pharmacyId)
+                ->where('status', true)
+                ->findOrFail($item['medicine_id']);
 
             $requestedPacks = (int) $item['quantity'];
+
+            if ((int) $medicine->units_per_pack <= 0) {
+                return response()->json([
+                    'success' => false,
+                    'message' => "Invalid units per pack for {$medicine->name}.",
+                ], 422);
+            }
 
             /*
             |--------------------------------------------------------------------------
@@ -117,16 +167,15 @@ class SalesController extends Controller
             */
 
             $batches = MedicineBatch::availableForFefo()
+                ->where('pharmacy_id', $pharmacyId)
                 ->where('medicine_id', $medicine->id)
                 ->get();
-
 
             $remainingPacks = $requestedPacks;
 
             $itemTotal = 0;
 
             $allocations = [];
-
 
             /*
             |--------------------------------------------------------------------------
@@ -136,107 +185,41 @@ class SalesController extends Controller
 
             foreach ($batches as $batch) {
 
-                \Log::info('FEFO DEBUG', [
-                    'medicine' => $medicine->name,
-                    'units_per_pack' => $medicine->units_per_pack,
-                    'batch_id' => $batch->id,
-                    'batch_number' => $batch->batch_number,
-                    'quantity' => $batch->quantity,
-                    'status' => $batch->status,
-                    'expires_at' => $batch->expires_at,
-                ]);
-
                 if ($remainingPacks <= 0) {
                     break;
                 }
-
-            }
-
-            foreach ($batches as $batch) {
-                
-
-                if ($remainingPacks <= 0) {
-                    break;
-                }
-
-
-                /*
-                |--------------------------------------------------------------------------
-                | Batch quantity is stored in base units.
-                | Convert it to complete packs.
-                |--------------------------------------------------------------------------
-                */
 
                 $availablePacks = intdiv(
                     (int) $batch->quantity,
                     (int) $medicine->units_per_pack
                 );
 
-
                 if ($availablePacks <= 0) {
                     continue;
                 }
-
-
-                /*
-                |--------------------------------------------------------------------------
-                | Determine how many packs to take from this batch
-                |--------------------------------------------------------------------------
-                */
 
                 $allocatedPacks = min(
                     $availablePacks,
                     $remainingPacks
                 );
 
-
-                /*
-                |--------------------------------------------------------------------------
-                | Calculate subtotal using batch selling price
-                |--------------------------------------------------------------------------
-                */
-
                 $subtotal =
                     $allocatedPacks *
                     (float) $batch->selling_price;
 
-
                 $itemTotal += $subtotal;
 
-
-                /*
-                |--------------------------------------------------------------------------
-                | Store FEFO allocation information
-                |--------------------------------------------------------------------------
-                */
-
                 $allocations[] = [
-
-                    'batch_id' =>
-                        $batch->id,
-
-                    'batch_number' =>
-                        $batch->batch_number,
-
-                    'expires_at' =>
-                        $batch->expires_at->format('Y-m-d'),
-
-                    'quantity' =>
-                        $allocatedPacks,
-
-                    'unit_price' =>
-                        (float) $batch->selling_price,
-
-                    'subtotal' =>
-                        $subtotal,
-
+                    'batch_id' => $batch->id,
+                    'batch_number' => $batch->batch_number,
+                    'expires_at' => $batch->expires_at->format('Y-m-d'),
+                    'quantity' => $allocatedPacks,
+                    'unit_price' => (float) $batch->selling_price,
+                    'subtotal' => $subtotal,
                 ];
 
-
                 $remainingPacks -= $allocatedPacks;
-
             }
-
 
             /*
             |--------------------------------------------------------------------------
@@ -245,83 +228,52 @@ class SalesController extends Controller
             */
 
             if ($remainingPacks > 0) {
-
                 return response()->json([
-
                     'success' => false,
-
-                    'message' =>
-                        "Insufficient stock for {$medicine->name}.",
-
+                    'message' => "Insufficient stock for {$medicine->name}.",
                 ], 422);
             }
-
-
-            /*
-            |--------------------------------------------------------------------------
-            | Effective price per pack
-            |--------------------------------------------------------------------------
-            */
 
             $effectiveUnitPrice =
                 $itemTotal / $requestedPacks;
 
-
             $results[] = [
-
-                'medicine_id' =>
-                    $medicine->id,
-
-                'medicine_name' =>
-                    $medicine->name,
-
-                'quantity' =>
-                    $requestedPacks,
-
-                'pack_unit' =>
-                    $medicine->pack_unit,
-
-                'unit_price' =>
-                    $effectiveUnitPrice,
-
-                'subtotal' =>
-                    $itemTotal,
-
-                'allocations' =>
-                    $allocations,
-
+                'medicine_id' => $medicine->id,
+                'medicine_name' => $medicine->name,
+                'quantity' => $requestedPacks,
+                'pack_unit' => $medicine->pack_unit,
+                'unit_price' => $effectiveUnitPrice,
+                'subtotal' => $itemTotal,
+                'allocations' => $allocations,
             ];
 
-
             $grandTotal += $itemTotal;
-
         }
 
-
         return response()->json([
-
             'success' => true,
-
             'items' => $results,
-
             'grand_total' => $grandTotal,
-
         ]);
     }
 
+    /**
+     * Calculate FEFO allocation.
+     */
     private function calculateFefo(
         int $medicineId,
-        int $requestedPacks
+        int $requestedPacks,
+        int $pharmacyId
     ): array {
 
-        $medicine = Medicine::findOrFail($medicineId);
-
+        $medicine = Medicine::where('pharmacy_id', $pharmacyId)
+            ->findOrFail($medicineId);
 
         $batches = MedicineBatch::availableForFefo()
+            ->where('pharmacy_id', $pharmacyId)
             ->where('medicine_id', $medicineId)
             ->lockForUpdate()
             ->get();
-
 
         $remainingPacks = $requestedPacks;
 
@@ -329,136 +281,71 @@ class SalesController extends Controller
 
         $totalAmount = 0;
 
-
         foreach ($batches as $batch) {
 
             if ($remainingPacks <= 0) {
                 break;
             }
 
-
-            /*
-            |--------------------------------------------------------------------------
-            | Convert batch stock from base units to complete packs
-            |--------------------------------------------------------------------------
-            */
-
             $availablePacks = intdiv(
                 (int) $batch->quantity,
-                $medicine->units_per_pack
+                (int) $medicine->units_per_pack
             );
-
 
             if ($availablePacks <= 0) {
                 continue;
             }
-
-
-            /*
-            |--------------------------------------------------------------------------
-            | Allocate packs from this batch
-            |--------------------------------------------------------------------------
-            */
 
             $allocatedPacks = min(
                 $availablePacks,
                 $remainingPacks
             );
 
-
-            /*
-            |--------------------------------------------------------------------------
-            | Calculate price
-            |--------------------------------------------------------------------------
-            */
-
             $subtotal =
                 $allocatedPacks *
                 $batch->selling_price;
 
-
             $totalAmount += $subtotal;
 
-
-            /*
-            |--------------------------------------------------------------------------
-            | Save allocation
-            |--------------------------------------------------------------------------
-            */
-
             $allocations[] = [
-
-                'medicine_batch_id' =>
-                    $batch->id,
-
-                'batch_number' =>
-                    $batch->batch_number,
-
-                'expires_at' =>
-                    $batch->expires_at->format('Y-m-d'),
-
-                'quantity' =>
-                    $allocatedPacks,
-
-                'unit_price' =>
-                    (float) $batch->selling_price,
-
-                'subtotal' =>
-                    $subtotal,
-
+                'medicine_batch_id' => $batch->id,
+                'batch_number' => $batch->batch_number,
+                'expires_at' => $batch->expires_at->format('Y-m-d'),
+                'quantity' => $allocatedPacks,
+                'unit_price' => (float) $batch->selling_price,
+                'subtotal' => $subtotal,
             ];
 
-
-            $remainingPacks -=
-                $allocatedPacks;
-
+            $remainingPacks -= $allocatedPacks;
         }
 
-
-        /*
-        |--------------------------------------------------------------------------
-        | Insufficient stock
-        |--------------------------------------------------------------------------
-        */
-
         if ($remainingPacks > 0) {
-
-            throw \Illuminate\Validation\ValidationException::withMessages([
-
+            throw ValidationException::withMessages([
                 'quantity' =>
                     "Insufficient stock for {$medicine->name}. " .
                     "Requested {$requestedPacks} packs, " .
                     "but only " .
                     ($requestedPacks - $remainingPacks) .
-                    " packs are available."
-
+                    " packs are available.",
             ]);
-
         }
 
-
         return [
-
-            'medicine_id' =>
-                $medicine->id,
-
-            'medicine_name' =>
-                $medicine->name,
-
-            'requested_packs' =>
-                $requestedPacks,
-
-            'total_amount' =>
-                $totalAmount,
-
-            'allocations' =>
-                $allocations,
-
+            'medicine_id' => $medicine->id,
+            'medicine_name' => $medicine->name,
+            'requested_packs' => $requestedPacks,
+            'total_amount' => $totalAmount,
+            'allocations' => $allocations,
         ];
     }
 
+    /**
+     * Process a completed sale.
+     */
     public function store(Request $request)
     {
+        $pharmacyId = $this->activePharmacyId($request);
+
         /*
         |--------------------------------------------------------------------------
         | 1. VALIDATE REQUEST
@@ -466,19 +353,25 @@ class SalesController extends Controller
         */
 
         $validated = $request->validate([
-            'items' => ['required', 'array', 'min:1'],
+            'items' => [
+                'required',
+                'array',
+                'min:1',
+            ],
 
             'items.*.medicine_id' => [
                 'required',
                 'integer',
-                'exists:medicines,id'
+                Rule::exists('medicines', 'id')
+                    ->where('pharmacy_id', $pharmacyId)
+                    ->where('status', true),
             ],
 
             'items.*.quantity' => [
                 'required',
                 'numeric',
                 'integer',
-                'min:1'
+                'min:1',
             ],
 
             'payment_method' => [
@@ -493,49 +386,48 @@ class SalesController extends Controller
             ],
         ]);
 
-
-        /*
-        |--------------------------------------------------------------------------
-        | 2. START DATABASE TRANSACTION
-        |--------------------------------------------------------------------------
-        */
-
         try {
 
-            $sale = DB::transaction(function () use ($validated) {
+            /*
+            |--------------------------------------------------------------------------
+            | 2. START DATABASE TRANSACTION
+            |--------------------------------------------------------------------------
+            */
 
-                /*
-                |--------------------------------------------------------------------------
-                | 3. CALCULATE TOTAL
-                |--------------------------------------------------------------------------
-                */
+            $sale = DB::transaction(function () use ($validated, $pharmacyId) {
+
+                // Lock pharmacy row while processing the sale.
+                DB::table('pharmacies')
+                    ->where('id', $pharmacyId)
+                    ->lockForUpdate()
+                    ->first();
 
                 $grandTotal = 0;
 
                 $cartItems = [];
 
-
                 /*
                 |--------------------------------------------------------------------------
-                | 4. PREPARE CART ITEMS
+                | 3. PREPARE CART ITEMS
                 |--------------------------------------------------------------------------
                 */
 
                 foreach ($validated['items'] as $item) {
 
-                    $medicine = Medicine::with('batches')
+                    $medicine = Medicine::where('pharmacy_id', $pharmacyId)
+                        ->with('batches')
                         ->findOrFail($item['medicine_id']);
 
                     $packQuantity = (int) $item['quantity'];
 
-
                     /*
                     |--------------------------------------------------------------------------
-                    | Get FEFO batches
+                    | Get FEFO batches belonging to active pharmacy
                     |--------------------------------------------------------------------------
                     */
 
-                    $batches = MedicineBatch::where('medicine_id', $medicine->id)
+                    $batches = MedicineBatch::where('pharmacy_id', $pharmacyId)
+                        ->where('medicine_id', $medicine->id)
                         ->where('status', true)
                         ->where('quantity', '>', 0)
                         ->whereDate('expires_at', '>=', now()->toDateString())
@@ -543,30 +435,19 @@ class SalesController extends Controller
                         ->lockForUpdate()
                         ->get();
 
-
                     if ($batches->isEmpty()) {
-
                         throw new \Exception(
                             "No available stock for {$medicine->name}."
                         );
                     }
 
-
-                    /*
-                    |--------------------------------------------------------------------------
-                    | Units per pack
-                    |--------------------------------------------------------------------------
-                    */
-
                     $unitsPerPack = (int) $medicine->units_per_pack;
 
                     if ($unitsPerPack <= 0) {
-
                         throw new \Exception(
                             "Invalid units per pack for {$medicine->name}."
                         );
                     }
-
 
                     /*
                     |--------------------------------------------------------------------------
@@ -577,22 +458,11 @@ class SalesController extends Controller
                     $requiredBaseUnits =
                         $packQuantity * $unitsPerPack;
 
-
-                    /*
-                    |--------------------------------------------------------------------------
-                    | Calculate available stock
-                    |--------------------------------------------------------------------------
-                    */
-
                     $availableBaseUnits = $batches->sum(function ($batch) {
-
                         return (int) $batch->quantity;
-
                     });
 
-
                     if ($availableBaseUnits < $requiredBaseUnits) {
-
                         throw new \Exception(
                             "Insufficient stock for {$medicine->name}. " .
                             "Required: {$requiredBaseUnits} {$medicine->base_unit}, " .
@@ -600,15 +470,10 @@ class SalesController extends Controller
                         );
                     }
 
-
                     /*
                     |--------------------------------------------------------------------------
-                    | CALCULATE PRICE USING FEFO BATCHES
+                    | Calculate price using FEFO batches
                     |--------------------------------------------------------------------------
-                    |
-                    | We calculate the amount from each batch separately because
-                    | different batches can have different selling prices.
-                    |
                     */
 
                     $remainingBaseUnits = $requiredBaseUnits;
@@ -617,73 +482,29 @@ class SalesController extends Controller
 
                     $batchAllocations = [];
 
-
                     foreach ($batches as $batch) {
 
                         if ($remainingBaseUnits <= 0) {
                             break;
                         }
 
-
                         $batchAvailable = (int) $batch->quantity;
-
-
-                        /*
-                        |--------------------------------------------------------------------------
-                        | Determine units taken from this batch
-                        |--------------------------------------------------------------------------
-                        */
 
                         $allocatedBaseUnits = min(
                             $remainingBaseUnits,
                             $batchAvailable
                         );
 
-
-                        /*
-                        |--------------------------------------------------------------------------
-                        | Convert base units to packs
-                        |--------------------------------------------------------------------------
-                        */
-
                         $allocatedPacks =
                             $allocatedBaseUnits / $unitsPerPack;
-
-
-                        /*
-                        |--------------------------------------------------------------------------
-                        | Get this batch's selling price
-                        |--------------------------------------------------------------------------
-                        */
 
                         $batchSellingPrice =
                             (float) $batch->selling_price;
 
-
-                        /*
-                        |--------------------------------------------------------------------------
-                        | Calculate this batch's amount
-                        |--------------------------------------------------------------------------
-                        */
-
                         $batchSubtotal =
                             $allocatedPacks * $batchSellingPrice;
 
-
-                        /*
-                        |--------------------------------------------------------------------------
-                        | Add to item total
-                        |--------------------------------------------------------------------------
-                        */
-
                         $itemTotal += $batchSubtotal;
-
-
-                        /*
-                        |--------------------------------------------------------------------------
-                        | Store batch allocation for later
-                        |--------------------------------------------------------------------------
-                        */
 
                         $batchAllocations[] = [
                             'batch' => $batch,
@@ -693,103 +514,60 @@ class SalesController extends Controller
                             'subtotal' => $batchSubtotal,
                         ];
 
-
-                        /*
-                        |--------------------------------------------------------------------------
-                        | Update remaining units
-                        |--------------------------------------------------------------------------
-                        */
-
                         $remainingBaseUnits -= $allocatedBaseUnits;
                     }
 
-
-                    /*
-                    |--------------------------------------------------------------------------
-                    | Safety Check
-                    |--------------------------------------------------------------------------
-                    */
-
                     if ($remainingBaseUnits > 0) {
-
                         throw new \Exception(
                             "Unable to allocate complete stock for {$medicine->name}."
                         );
                     }
 
-
                     /*
                     |--------------------------------------------------------------------------
-                    | Calculate effective unit price
+                    | Weighted average unit price
                     |--------------------------------------------------------------------------
-                    |
-                    | sale_items has only one unit_price field.
-                    |
-                    | When multiple batches have different prices, we store
-                    | the weighted average price here.
-                    |
                     */
 
                     $effectiveUnitPrice =
                         $itemTotal / $packQuantity;
 
-
-                    /*
-                    |--------------------------------------------------------------------------
-                    | Add to grand total
-                    |--------------------------------------------------------------------------
-                    */
-
                     $grandTotal += $itemTotal;
-
-
-                    /*
-                    |--------------------------------------------------------------------------
-                    | Store prepared cart item
-                    |--------------------------------------------------------------------------
-                    */
 
                     $cartItems[] = [
                         'medicine' => $medicine,
                         'pack_quantity' => $packQuantity,
                         'required_base_units' => $requiredBaseUnits,
-
-                        // Weighted average price
                         'selling_price' => $effectiveUnitPrice,
-
                         'subtotal' => $itemTotal,
-
-                        // Actual FEFO allocations
                         'batch_allocations' => $batchAllocations,
                     ];
                 }
 
-
                 /*
                 |--------------------------------------------------------------------------
-                | 5. GENERATE INVOICE NUMBER
+                | 4. GENERATE INVOICE NUMBER
                 |--------------------------------------------------------------------------
                 */
 
-                $invoiceNumber = $this->generateInvoiceNumber();
-
+                $invoiceNumber = $this->generateInvoiceNumber($pharmacyId);
 
                 /*
                 |--------------------------------------------------------------------------
-                | 6. CREATE SALE
+                | 5. CREATE SALE
                 |--------------------------------------------------------------------------
                 */
 
                 $sale = Sale::create([
+                    'pharmacy_id' => $pharmacyId,
                     'invoice_number' => $invoiceNumber,
                     'total_amount' => $grandTotal,
                     'created_by' => Auth::id(),
                 ]);
 
-
                 /*
                 |--------------------------------------------------------------------------
-                | 7. PROCESS EACH SALE ITEM
+                | 6. PROCESS EACH SALE ITEM
                 |--------------------------------------------------------------------------
                 */
 
@@ -797,28 +575,18 @@ class SalesController extends Controller
 
                     $medicine = $cartItem['medicine'];
 
-
-                    /*
-                    |--------------------------------------------------------------------------
-                    | Create Sale Item
-                    |--------------------------------------------------------------------------
-                    */
-
                     $saleItem = SaleItem::create([
+                        'pharmacy_id' => $pharmacyId,
                         'sale_id' => $sale->id,
                         'medicine_id' => $medicine->id,
                         'quantity' => $cartItem['pack_quantity'],
-
-                        // Weighted average price
                         'unit_price' => $cartItem['selling_price'],
-
                         'subtotal' => $cartItem['subtotal'],
                     ]);
 
-
                     /*
                     |--------------------------------------------------------------------------
-                    | 8. PROCESS FEFO BATCH ALLOCATIONS
+                    | 7. PROCESS FEFO BATCH ALLOCATIONS
                     |--------------------------------------------------------------------------
                     */
 
@@ -829,42 +597,33 @@ class SalesController extends Controller
                         $allocatedBaseUnits =
                             $allocation['allocated_base_units'];
 
-
                         /*
                         |--------------------------------------------------------------------------
                         | Deduct stock
                         |--------------------------------------------------------------------------
                         */
 
-                        $batchAvailable =
-                            (int) $batch->quantity;
-
                         $batch->quantity =
-                            $batchAvailable - $allocatedBaseUnits;
+                            (int) $batch->quantity - $allocatedBaseUnits;
 
                         $batch->save();
-
 
                         /*
                         |--------------------------------------------------------------------------
                         | Create Sale Item Batch
                         |--------------------------------------------------------------------------
                         |
-                        | IMPORTANT:
-                        | Store the ACTUAL selling price of this batch.
+                        | Preserve the original sale_item_id assignment.
                         |
                         */
 
                         SaleItemBatch::create([
+                            'pharmacy_id' => $pharmacyId,
                             'sale_item_id' => $saleItem->id,
                             'medicine_batch_id' => $batch->id,
-
                             'quantity' => $allocatedBaseUnits,
-
-                            // Actual batch selling price
                             'unit_price' => $allocation['unit_price'],
                         ]);
-
 
                         /*
                         |--------------------------------------------------------------------------
@@ -873,6 +632,7 @@ class SalesController extends Controller
                         */
 
                         StockMovement::create([
+                            'pharmacy_id' => $pharmacyId,
                             'medicine_id' => $medicine->id,
                             'medicine_batch_id' => $batch->id,
                             'type' => 'OUT',
@@ -884,32 +644,24 @@ class SalesController extends Controller
                     }
                 }
 
-
                 /*
                 |--------------------------------------------------------------------------
-                | 9. CREATE PAYMENT
+                | 8. CREATE PAYMENT
                 |--------------------------------------------------------------------------
                 */
 
                 $sale->payment()->create([
+                    'pharmacy_id' => $pharmacyId,
                     'amount' => $grandTotal,
                     'payment_method' => $validated['payment_method'],
                 ]);
 
-
-                /*
-                |--------------------------------------------------------------------------
-                | 10. RETURN SALE
-                |--------------------------------------------------------------------------
-                */
-
                 return $sale;
             });
 
-
             /*
             |--------------------------------------------------------------------------
-            | 11. SUCCESS
+            | 9. SUCCESS
             |--------------------------------------------------------------------------
             */
 
@@ -920,41 +672,25 @@ class SalesController extends Controller
                     "Sale {$sale->invoice_number} completed successfully."
                 );
 
-
         } catch (\Throwable $e) {
-
-            /*
-            |--------------------------------------------------------------------------
-            | LOG ERROR
-            |--------------------------------------------------------------------------
-            */
 
             Log::error('Sale creation failed', [
                 'user_id' => Auth::id(),
+                'pharmacy_id' => $pharmacyId,
                 'error' => $e->getMessage(),
                 'trace' => $e->getTraceAsString(),
             ]);
 
-
-            /*
-            |--------------------------------------------------------------------------
-            | RETURN ERROR
-            |--------------------------------------------------------------------------
-            */
-
             return back()
                 ->withInput()
-                ->with(
-                    'error',
-                    $e->getMessage()
-                );
+                ->with('error', $e->getMessage());
         }
     }
 
     /**
-     * Generate unique invoice number.
+     * Generate unique invoice number per pharmacy.
      */
-    private function generateInvoiceNumber()
+    private function generateInvoiceNumber(int $pharmacyId): string
     {
         do {
 
@@ -965,47 +701,89 @@ class SalesController extends Controller
                 strtoupper(substr(uniqid(), -6));
 
         } while (
-            Sale::where(
-                'invoice_number',
-                $invoiceNumber
-            )->exists()
+            Sale::where('pharmacy_id', $pharmacyId)
+                ->where('invoice_number', $invoiceNumber)
+                ->exists()
         );
-
 
         return $invoiceNumber;
     }
 
-    public function show(Sale $sale)
+    /**
+     * Display sale.
+     */
+    public function show(Request $request, Sale $sale)
     {
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $sale = $this->findSale((string) $sale->id, $pharmacyId);
+
         $sale->load([
             'creator',
+
+            'items' => function ($query) use ($pharmacyId) {
+                $query->where('pharmacy_id', $pharmacyId);
+            },
+
             'items.medicine',
+
+            'items.batches',
+
             'items.batches.medicineBatch',
-            'payment'
+
+            'payment' => function ($query) use ($pharmacyId) {
+                $query->where('pharmacy_id', $pharmacyId);
+            },
         ]);
 
         return view('sales.show', compact('sale'));
     }
 
-    public function print(Sale $sale)
+    /**
+     * Print sale invoice.
+     */
+    public function print(Request $request, Sale $sale)
     {
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $sale = $this->findSale((string) $sale->id, $pharmacyId);
+
         $sale->load([
             'creator',
+            'items' => function ($query) use ($pharmacyId) {
+                $query->where('pharmacy_id', $pharmacyId);
+            },
             'items.medicine',
+            'items.batches',
             'items.batches.medicineBatch',
-            'payment'
+            'payment' => function ($query) use ($pharmacyId) {
+                $query->where('pharmacy_id', $pharmacyId);
+            },
         ]);
 
         return view('sales.print', compact('sale'));
     }
 
-    public function downloadPdf(Sale $sale)
+    /**
+     * Download invoice PDF.
+     */
+    public function downloadPdf(Request $request, Sale $sale)
     {
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $sale = $this->findSale((string) $sale->id, $pharmacyId);
+
         $sale->load([
             'creator',
+            'items' => function ($query) use ($pharmacyId) {
+                $query->where('pharmacy_id', $pharmacyId);
+            },
             'items.medicine',
+            'items.batches',
             'items.batches.medicineBatch',
-            'payment'
+            'payment' => function ($query) use ($pharmacyId) {
+                $query->where('pharmacy_id', $pharmacyId);
+            },
         ]);
 
         $pdf = Pdf::loadView('sales.print', compact('sale'));

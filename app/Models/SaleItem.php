@@ -44,6 +44,6 @@ class SaleItem extends Model
     // Sale item has many batch allocations
     public function batches(): HasMany
     {
-        return $this->hasMany(SaleItemBatch::class, 'sale_id');
+        return $this->hasMany(SaleItemBatch::class, 'sale_item_id');
     }
 }

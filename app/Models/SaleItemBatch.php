@@ -9,7 +9,7 @@ class SaleItemBatch extends Model
 {
     protected $fillable = [
         'pharmacy_id',
-        'sale_id',
+        'sale_item_id',
         'medicine_batch_id',
         'quantity',
         'unit_price',

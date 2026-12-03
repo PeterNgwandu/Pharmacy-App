@@ -3,29 +3,45 @@
 namespace App\Http\Controllers;
 
 use App\Models\Supplier;
-use App\Models\Purchase;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 class SupplierAccountController extends Controller
 {
     /**
+     * Get the active pharmacy ID.
+     */
+    private function activePharmacyId(Request $request): int
+    {
+        $pharmacy = $request->attributes->get('activePharmacy');
+
+        abort_if(!$pharmacy, 403, 'No active pharmacy selected.');
+
+        return $pharmacy->id;
+    }
+
+    /**
      * Display supplier account summaries.
      */
     public function index(Request $request)
     {
+        $pharmacyId = $this->activePharmacyId($request);
+
         $search = $request->input('search');
-
         $paymentStatus = $request->input('payment_status');
-
-        $supplierOptions = Supplier::orderBy('name')->get([
-            'id',
-            'name',
-        ]);
-
         $supplierId = $request->input('supplier_id');
 
+        // Supplier dropdown: active pharmacy only.
+        $supplierOptions = Supplier::where('pharmacy_id', $pharmacyId)
+            ->orderBy('name')
+            ->get([
+                'id',
+                'name',
+            ]);
+
+        // Supplier account summaries: active pharmacy only.
         $suppliers = Supplier::query()
+            ->where('suppliers.pharmacy_id', $pharmacyId)
             ->select([
                 'suppliers.id',
                 'suppliers.name',
@@ -36,6 +52,7 @@ class SupplierAccountController extends Controller
             ->selectSub(
                 DB::table('purchases')
                     ->selectRaw('COALESCE(SUM(purchases.total_amount), 0)')
+                    ->where('purchases.pharmacy_id', $pharmacyId)
                     ->whereColumn('purchases.supplier_id', 'suppliers.id'),
                 'total_purchases'
             )
@@ -48,6 +65,8 @@ class SupplierAccountController extends Controller
                         'purchases.id'
                     )
                     ->selectRaw('COALESCE(SUM(supplier_payments.amount), 0)')
+                    ->where('purchases.pharmacy_id', $pharmacyId)
+                    ->where('supplier_payments.pharmacy_id', $pharmacyId)
                     ->whereColumn('purchases.supplier_id', 'suppliers.id'),
                 'total_paid'
             )
@@ -57,48 +76,66 @@ class SupplierAccountController extends Controller
             ->when($supplierId, function ($query, $supplierId) {
                 $query->where('suppliers.id', $supplierId);
             })
-            ->when($paymentStatus, function ($query, $paymentStatus) {
+            ->when($paymentStatus, function ($query, $paymentStatus) use ($pharmacyId) {
+
                 if ($paymentStatus === 'unpaid') {
                     $query->whereRaw(
                         '(SELECT COALESCE(SUM(p.total_amount), 0)
                           FROM purchases p
-                          WHERE p.supplier_id = suppliers.id) > 0'
+                          WHERE p.supplier_id = suppliers.id
+                          AND p.pharmacy_id = ?) > 0',
+                        [$pharmacyId]
                     )->whereRaw(
                         '(SELECT COALESCE(SUM(sp.amount), 0)
                           FROM supplier_payments sp
                           JOIN purchases p ON p.id = sp.purchase_id
-                          WHERE p.supplier_id = suppliers.id) = 0'
+                          WHERE p.supplier_id = suppliers.id
+                          AND p.pharmacy_id = ?
+                          AND sp.pharmacy_id = ?) = 0',
+                        [$pharmacyId, $pharmacyId]
                     );
                 } elseif ($paymentStatus === 'partial') {
                     $query->whereRaw(
                         '(SELECT COALESCE(SUM(sp.amount), 0)
                           FROM supplier_payments sp
                           JOIN purchases p ON p.id = sp.purchase_id
-                          WHERE p.supplier_id = suppliers.id) > 0'
+                          WHERE p.supplier_id = suppliers.id
+                          AND p.pharmacy_id = ?
+                          AND sp.pharmacy_id = ?) > 0',
+                        [$pharmacyId, $pharmacyId]
                     )->whereRaw(
                         '(SELECT COALESCE(SUM(sp.amount), 0)
                           FROM supplier_payments sp
                           JOIN purchases p ON p.id = sp.purchase_id
-                          WHERE p.supplier_id = suppliers.id)
+                          WHERE p.supplier_id = suppliers.id
+                          AND p.pharmacy_id = ?
+                          AND sp.pharmacy_id = ?)
                          <
                          (SELECT COALESCE(SUM(p.total_amount), 0)
                           FROM purchases p
-                          WHERE p.supplier_id = suppliers.id)'
+                          WHERE p.supplier_id = suppliers.id
+                          AND p.pharmacy_id = ?)',
+                        [$pharmacyId, $pharmacyId, $pharmacyId]
                     );
                 } elseif ($paymentStatus === 'paid') {
                     $query->whereRaw(
                         '(SELECT COALESCE(SUM(sp.amount), 0)
                           FROM supplier_payments sp
                           JOIN purchases p ON p.id = sp.purchase_id
-                          WHERE p.supplier_id = suppliers.id)
+                          WHERE p.supplier_id = suppliers.id
+                          AND p.pharmacy_id = ?
+                          AND sp.pharmacy_id = ?)
                          >=
                          (SELECT COALESCE(SUM(p.total_amount), 0)
                           FROM purchases p
-                          WHERE p.supplier_id = suppliers.id)'
-                    )->whereRaw(
-                        '(SELECT COALESCE(SUM(p.total_amount), 0)
+                          WHERE p.supplier_id = suppliers.id
+                          AND p.pharmacy_id = ?)
+                         AND
+                         (SELECT COALESCE(SUM(p.total_amount), 0)
                           FROM purchases p
-                          WHERE p.supplier_id = suppliers.id) > 0'
+                          WHERE p.supplier_id = suppliers.id
+                          AND p.pharmacy_id = ?) > 0',
+                        [$pharmacyId, $pharmacyId, $pharmacyId, $pharmacyId]
                     );
                 }
             })
@@ -106,12 +143,14 @@ class SupplierAccountController extends Controller
             ->paginate(15)
             ->withQueryString();
 
-        // Overall totals across all suppliers, independent of search filters.
+        // Overall summary for the active pharmacy only.
         $summary = DB::table('purchases')
+            ->where('pharmacy_id', $pharmacyId)
             ->selectRaw('COALESCE(SUM(total_amount), 0) AS total_purchases')
             ->first();
 
         $totalPaid = DB::table('supplier_payments')
+            ->where('pharmacy_id', $pharmacyId)
             ->sum('amount');
 
         $totalPurchases = (float) $summary->total_purchases;
@@ -135,16 +174,30 @@ class SupplierAccountController extends Controller
         ));
     }
 
-    public function show(Supplier $supplier)
+    /**
+     * Display a supplier account.
+     */
+    public function show(Request $request, Supplier $supplier)
     {
+        $pharmacyId = $this->activePharmacyId($request);
+
+        // Prevent viewing a supplier account from another pharmacy.
+        $supplier = Supplier::where('pharmacy_id', $pharmacyId)
+            ->whereKey($supplier->id)
+            ->firstOrFail();
+
         $supplier->load([
-            'purchases' => function ($query) {
-                $query->with([
-                    'payments.creator',
-                    'creator',
-                ])
-                ->orderByDesc('purchase_date')
-                ->orderByDesc('id');
+            'purchases' => function ($query) use ($pharmacyId) {
+                $query->where('pharmacy_id', $pharmacyId)
+                    ->with([
+                        'payments' => function ($paymentQuery) use ($pharmacyId) {
+                            $paymentQuery->where('pharmacy_id', $pharmacyId)
+                                ->with('creator');
+                        },
+                        'creator',
+                    ])
+                    ->orderByDesc('purchase_date')
+                    ->orderByDesc('id');
             },
         ]);
 
