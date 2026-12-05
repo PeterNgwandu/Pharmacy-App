@@ -11,95 +11,94 @@ use Illuminate\Validation\ValidationException;
 
 class AccountingContoller extends Controller
 {
-    // Display payment reconcilliation summary
+    /**
+     * Get the currently active pharmacy ID.
+     */
+    private function activePharmacyId(Request $request): int
+    {
+        $pharmacy = $request->attributes->get('activePharmacy');
 
+        abort_unless($pharmacy, 403, 'No active pharmacy selected.');
+
+        return (int) $pharmacy->id;
+    }
+
+    /**
+     * Display payment reconciliation summary.
+     */
     public function reconciliation(Request $request)
     {
-        // Validate the selected date range
+        $pharmacyId = $this->activePharmacyId($request);
+
         $validated = $request->validate([
             'from_date' => ['nullable', 'date'],
-            'to_date' => ['nullable', 'date']
+            'to_date' => ['nullable', 'date'],
         ]);
 
         $fromDate = $validated['from_date'] ?? now()->toDateString();
         $toDate = $validated['to_date'] ?? $fromDate;
 
-        if($toDate < $fromDate){
+        if ($toDate < $fromDate) {
             throw ValidationException::withMessages([
                 'to_date' => 'The end date must be on or after the start date.',
             ]);
         }
 
         // SALES PAYMENTS
-        // sales.created_at represents the actual customer payment date.
+        // sales.created_at represents the customer payment date.
 
         $salesPayments = DB::table('payments')
-                        ->join('sales', 'payments.sale_id', '=', 'sales.id')
-                        ->whereDate('sales.created_at', '>=', $fromDate)
-                        ->whereDate('sales.created_at', '<=', $toDate)
-                        ->select(
-                            'payments.payment_method',
-                            DB::raw('SUM(payments.amount) as total_amount')
-                        )
-                        ->groupBy('payments.payment_method')
-                        ->pluck('total_amount', 'payment_method');
+            ->join('sales', 'payments.sale_id', '=', 'sales.id')
+            ->where('payments.pharmacy_id', $pharmacyId)
+            ->where('sales.pharmacy_id', $pharmacyId)
+            ->whereDate('sales.created_at', '>=', $fromDate)
+            ->whereDate('sales.created_at', '<=', $toDate)
+            ->select(
+                'payments.payment_method',
+                DB::raw('SUM(payments.amount) as total_amount')
+            )
+            ->groupBy('payments.payment_method')
+            ->pluck('total_amount', 'payment_method');
 
+        // SUPPLIER PAYMENTS
 
-        // SUPPLIER PAYMENTS    
-        // Supplier payments use supplier_payments.payment_date.
+        $supplierPayments = DB::table('supplier_payments')
+            ->where('pharmacy_id', $pharmacyId)
+            ->whereDate('payment_date', '>=', $fromDate)
+            ->whereDate('payment_date', '<=', $toDate)
+            ->select(
+                'payment_method',
+                DB::raw('SUM(amount) as total_amount')
+            )
+            ->groupBy('payment_method')
+            ->pluck('total_amount', 'payment_method');
 
-        $suuplierPayments = DB::table('supplier_payments')
-                            ->whereDate('payment_date', '>=', $fromDate)
-                            ->whereDate('payment_date', '<=', $toDate)
-                            ->select(
-                                'payment_method',
-                                DB::raw('SUM(amount) as total_amount')
-                            )
-                            ->groupBy('payment_method')
-                            ->pluck('total_amount', 'payment_method');
-
-
-        // PAYMENT RECONCILIATION SUMMARY
-
-        $paymentMethods = [
-            'CASH',
-            'BANK',
-            'LIPA_HAPA'
-        ];
+        $paymentMethods = ['CASH', 'BANK', 'LIPA_HAPA'];
 
         $reconciliation = [];
 
-        foreach($paymentMethods as $method){
-
+        foreach ($paymentMethods as $method) {
             $salesAmount = (float) ($salesPayments[$method] ?? 0);
-
-            $supplierAmount = (float) ($suuplierPayments[$method] ?? 0);
+            $supplierAmount = (float) ($supplierPayments[$method] ?? 0);
 
             $reconciliation[$method] = [
                 'sales' => $salesAmount,
                 'supplier_payments' => $supplierAmount,
-                'net_movement' => $salesAmount - $supplierAmount
+                'net_movement' => $salesAmount - $supplierAmount,
             ];
-
         }
-
-        // TOTALS
 
         $totalSales = collect($reconciliation)->sum('sales');
         $totalSupplierPayments = collect($reconciliation)->sum('supplier_payments');
-
         $totalNetMovement = collect($reconciliation)->sum('net_movement');
-
 
         // CASH CLOSING HISTORY
 
-        $cashClosings = CashClosing::with([
-            'creator',
-            'reviewer'
-        ])
-        ->whereBetween('closing_date', [$fromDate, $toDate])
-        ->orderByDesc('closing_date')
-        ->get();
+        $cashClosings = CashClosing::with(['creator', 'reviewer'])
+            ->where('pharmacy_id', $pharmacyId)
+            ->whereBetween('closing_date', [$fromDate, $toDate])
+            ->orderByDesc('closing_date')
+            ->get();
 
         // PAYMENT RECONCILIATION HISTORY
 
@@ -107,9 +106,10 @@ class AccountingContoller extends Controller
             'creator',
             'reviewer',
         ])
-        ->whereBetween('reconciliation_date', [$fromDate, $toDate])
-        ->orderByDesc('reconciliation_date')
-        ->get();
+            ->where('pharmacy_id', $pharmacyId)
+            ->whereBetween('reconciliation_date', [$fromDate, $toDate])
+            ->orderByDesc('reconciliation_date')
+            ->get();
 
         return view('accounting.reconciliation', compact(
             'fromDate',
@@ -121,26 +121,30 @@ class AccountingContoller extends Controller
             'cashClosings',
             'reconciliationHistory'
         ));
-
-
     }
 
-    // Calculate cash transactions for the selected business date
-
-    private function getDailyCashSummary($date)
+    /**
+     * Calculate cash transactions for the selected business date.
+     */
+    private function getDailyCashSummary(string $date, int $pharmacyId): array
     {
         // Cash Sales
+
         $cashSales = DB::table('payments')
-                     ->join('sales', 'payments.sale_id', 'sales.id')
-                     ->where('payments.payment_method', 'CASH')
-                     ->whereDate('sales.created_at', $date)
-                     ->sum('payments.amount');
+            ->join('sales', 'payments.sale_id', '=', 'sales.id')
+            ->where('payments.pharmacy_id', $pharmacyId)
+            ->where('sales.pharmacy_id', $pharmacyId)
+            ->where('payments.payment_method', 'CASH')
+            ->whereDate('sales.created_at', $date)
+            ->sum('payments.amount');
 
         // Cash Supplier Payments
+
         $cashPayments = DB::table('supplier_payments')
-                        ->where('supplier_payments.payment_method', 'CASH')
-                        ->whereDate('supplier_payments.payment_date', $date)
-                        ->sum('supplier_payments.amount');
+            ->where('pharmacy_id', $pharmacyId)
+            ->where('payment_method', 'CASH')
+            ->whereDate('payment_date', $date)
+            ->sum('amount');
 
         return [
             'cash_sales' => (float) $cashSales,
@@ -148,35 +152,39 @@ class AccountingContoller extends Controller
         ];
     }
 
-    // Display cash closing form
-
+    /**
+     * Display cash closing form.
+     */
     public function createCashClosing(Request $request)
     {
-        $validatad = $request->validate([
+        $pharmacyId = $this->activePharmacyId($request);
+
+        $validated = $request->validate([
             'closing_date' => ['nullable', 'date', 'before_or_equal:today'],
         ]);
 
-        $closingDate = $validatad['closing_date'] ?? now()->toDateString();
+        $closingDate = $validated['closing_date'] ?? now()->toDateString();
 
-        // Check whether a closing already exists
+        $existingClosing = CashClosing::where('pharmacy_id', $pharmacyId)
+            ->whereDate('closing_date', $closingDate)
+            ->first();
 
-        $existingClosing = CashClosing::whereDate(
-            'closing_date',
-            $closingDate
-        )->first();
+        $summary = $this->getDailyCashSummary($closingDate, $pharmacyId);
 
-        // Retrive Daily Transactions
-
-        $summary = $this->getDailyCashSummary($closingDate);
-
-        return view('accounting.cash_closing', compact('closingDate', 'existingClosing', 'summary'));
-
+        return view('accounting.cash_closing', compact(
+            'closingDate',
+            'existingClosing',
+            'summary'
+        ));
     }
 
-    // Save and submit daily cash closing
-
+    /**
+     * Save and submit daily cash closing.
+     */
     public function storeCashClosing(Request $request)
     {
+        $pharmacyId = $this->activePharmacyId($request);
+
         $validated = $request->validate([
             'closing_date' => ['required', 'date', 'before_or_equal:today'],
             'opening_cash' => ['required', 'numeric', 'min:0'],
@@ -184,60 +192,56 @@ class AccountingContoller extends Controller
             'variance_explanation' => ['nullable', 'string', 'max:2000'],
         ]);
 
-        return DB::transaction(function () use ($validated) {
+        return DB::transaction(function () use ($validated, $pharmacyId) {
 
-            // Prevent duplicate closing for the same date
+            $existingClosing = CashClosing::where('pharmacy_id', $pharmacyId)
+                ->whereDate('closing_date', $validated['closing_date'])
+                ->lockForUpdate()
+                ->first();
 
-            $existingClosing = CashClosing::whereDate('closing_date', $validated['closing_date'])->lockForUpdate()->first();
-
-            if($existingClosing) {
+            if ($existingClosing) {
                 throw ValidationException::withMessages([
                     'closing_date' => 'Cash closing already exists for this date.',
                 ]);
             }
 
-            // Retrive actual transactions from the database
+            $summary = $this->getDailyCashSummary(
+                $validated['closing_date'],
+                $pharmacyId
+            );
 
-            $summary = $this->getDailyCashSummary($validated['closing_date']);
-
-            $opening_cash = (float) $validated['opening_cash'];
+            $openingCash = (float) $validated['opening_cash'];
             $cashSales = $summary['cash_sales'];
             $cashPayments = $summary['cash_payments'];
 
-            // Other cash movements are not intergrated
+            // Other cash movements are not integrated yet.
 
             $otherCashIn = 0;
             $otherCashOut = 0;
 
-            // Calculate Expected cash
-            $expectedCash = $opening_cash + $cashSales + $otherCashIn - $cashPayments - $otherCashOut;
+            $expectedCash = $openingCash
+                + $cashSales
+                + $otherCashIn
+                - $cashPayments
+                - $otherCashOut;
 
-            // Actual physical cash counted
             $actualCash = (float) $validated['actual_cash'];
-
-            // Calculate variance
 
             $variance = $actualCash - $expectedCash;
 
-            // Require an explanation when there is a shortage or surplus.
-
-            if(round($variance, 2) != 0){
-
+            if (round($variance, 2) != 0) {
                 if (empty(trim($validated['variance_explanation'] ?? ''))) {
-
                     throw ValidationException::withMessages([
                         'variance_explanation' =>
                             'Please explain the cash shortage or surplus before submitting.',
                     ]);
                 }
-
             }
 
-            // Create Cash Closing
-
             CashClosing::create([
+                'pharmacy_id' => $pharmacyId,
                 'closing_date' => $validated['closing_date'],
-                'opening_cash' => $opening_cash,
+                'opening_cash' => $openingCash,
                 'cash_sales' => $cashSales,
                 'cash_payments' => $cashPayments,
                 'other_cash_in' => $otherCashIn,
@@ -247,49 +251,67 @@ class AccountingContoller extends Controller
                 'variance' => $variance,
                 'variance_explanation' => $validated['variance_explanation'] ?? null,
                 'status' => 'submitted',
-                'created_by' => Auth::user()->id,
-                'submitted_at' => now()
-
+                'created_by' => Auth::id(),
+                'submitted_at' => now(),
             ]);
 
             return redirect()
-                    ->route('accounting.reconciliation')
-                    ->with('success', 'Daily cash closing submitted successfully for manager approval.');
-
+                ->route('accounting.reconciliation')
+                ->with(
+                    'success',
+                    'Daily cash closing submitted successfully for manager approval.'
+                );
         });
     }
 
-    public function cashClosingReviews()
+    /**
+     * Display cash closing reviews.
+     */
+    public function cashClosingReviews(Request $request)
     {
+        $pharmacyId = $this->activePharmacyId($request);
+
         $pendingClosings = CashClosing::with('creator')
-                           ->where('status', 'submitted')
-                           ->orderBy('closing_date', 'desc')
-                           ->get();
+            ->where('pharmacy_id', $pharmacyId)
+            ->where('status', 'submitted')
+            ->orderByDesc('closing_date')
+            ->get();
 
         $reviewedClosings = CashClosing::with(['creator', 'reviewer'])
-                            ->whereIn('status', ['approved', 'rejected'])
-                            ->orderBy('reviewed_at')
-                            ->take(20)
-                            ->get();
+            ->where('pharmacy_id', $pharmacyId)
+            ->whereIn('status', ['approved', 'rejected'])
+            ->orderByDesc('reviewed_at')
+            ->take(20)
+            ->get();
 
-        return view('accounting.cash_closing_reviews', compact('pendingClosings', 'reviewedClosings'));
+        return view('accounting.cash_closing_reviews', compact(
+            'pendingClosings',
+            'reviewedClosings'
+        ));
     }
 
+    /**
+     * Approve cash closing.
+     */
     public function approveCashClosing(Request $request, CashClosing $cashClosing)
     {
+        $pharmacyId = $this->activePharmacyId($request);
+
         $validated = $request->validate([
             'manager_notes' => ['nullable', 'string', 'max:2000'],
         ]);
 
-        DB::transaction(function () use ($cashClosing, $validated) {
+        DB::transaction(function () use ($cashClosing, $validated, $pharmacyId) {
 
-            $closing = CashClosing::where('id', $cashClosing->id)
+            $closing = CashClosing::where('pharmacy_id', $pharmacyId)
+                ->where('id', $cashClosing->id)
                 ->lockForUpdate()
                 ->firstOrFail();
 
             if ($closing->status !== 'submitted') {
                 throw ValidationException::withMessages([
-                    'closing' => 'This cash closing has already been reviewed or is not awaiting approval.',
+                    'closing' =>
+                        'This cash closing has already been reviewed or is not awaiting approval.',
                 ]);
             }
 
@@ -306,22 +328,28 @@ class AccountingContoller extends Controller
             ->with('success', 'Cash closing approved successfully.');
     }
 
-
+    /**
+     * Reject cash closing.
+     */
     public function rejectCashClosing(Request $request, CashClosing $cashClosing)
     {
+        $pharmacyId = $this->activePharmacyId($request);
+
         $validated = $request->validate([
             'manager_notes' => ['required', 'string', 'max:2000'],
         ]);
 
-        DB::transaction(function () use ($cashClosing, $validated) {
+        DB::transaction(function () use ($cashClosing, $validated, $pharmacyId) {
 
-            $closing = CashClosing::where('id', $cashClosing->id)
+            $closing = CashClosing::where('pharmacy_id', $pharmacyId)
+                ->where('id', $cashClosing->id)
                 ->lockForUpdate()
                 ->firstOrFail();
 
             if ($closing->status !== 'submitted') {
                 throw ValidationException::withMessages([
-                    'closing' => 'This cash closing has already been reviewed or is not awaiting approval.',
+                    'closing' =>
+                        'This cash closing has already been reviewed or is not awaiting approval.',
                 ]);
             }
 
@@ -338,19 +366,22 @@ class AccountingContoller extends Controller
             ->with('success', 'Cash closing rejected successfully.');
     }
 
-    // Reconciliations : BANK AND LIPA HAPA
-
+    /**
+     * Calculate system amount for payment reconciliation.
+     */
     private function getReconciliationSystemAmount(
         string $date,
         string $paymentMethod,
-        string $transactionType
-        ): float 
-    {
+        string $transactionType,
+        int $pharmacyId
+    ): float {
 
         if ($transactionType === 'SALES') {
 
             $amount = DB::table('payments')
                 ->join('sales', 'payments.sale_id', '=', 'sales.id')
+                ->where('payments.pharmacy_id', $pharmacyId)
+                ->where('sales.pharmacy_id', $pharmacyId)
                 ->where('payments.payment_method', $paymentMethod)
                 ->whereDate('sales.created_at', $date)
                 ->sum('payments.amount');
@@ -358,6 +389,7 @@ class AccountingContoller extends Controller
         } elseif ($transactionType === 'SUPPLIER_PAYMENTS') {
 
             $amount = DB::table('supplier_payments')
+                ->where('pharmacy_id', $pharmacyId)
                 ->where('payment_method', $paymentMethod)
                 ->whereDate('payment_date', $date)
                 ->sum('amount');
@@ -367,49 +399,44 @@ class AccountingContoller extends Controller
             throw ValidationException::withMessages([
                 'transaction_type' => 'Invalid transaction type.',
             ]);
-
         }
 
         return (float) $amount;
     }
 
-
+    /**
+     * Display payment reconciliation creation form.
+     */
     public function createPaymentReconciliation(Request $request)
     {
+        $pharmacyId = $this->activePharmacyId($request);
+
         $validated = $request->validate([
             'reconciliation_date' => [
                 'nullable',
                 'date',
                 'before_or_equal:today',
             ],
-
-            'payment_method' => [
-                'nullable',
-                'in:BANK,LIPA_HAPA',
-            ],
-
-            'transaction_type' => [
-                'nullable',
-                'in:SALES,SUPPLIER_PAYMENTS',
-            ],
+            'payment_method' => ['nullable', 'in:BANK,LIPA_HAPA'],
+            'transaction_type' => ['nullable', 'in:SALES,SUPPLIER_PAYMENTS'],
         ]);
 
         $date = $validated['reconciliation_date'] ?? now()->toDateString();
-
         $paymentMethod = $validated['payment_method'] ?? 'BANK';
-
         $transactionType = $validated['transaction_type'] ?? 'SALES';
 
         $systemAmount = $this->getReconciliationSystemAmount(
             $date,
             $paymentMethod,
-            $transactionType
+            $transactionType,
+            $pharmacyId
         );
 
         $existingReconciliation = PaymentReconciliation::where(
-            'reconciliation_date',
-            $date
+            'pharmacy_id',
+            $pharmacyId
         )
+            ->where('reconciliation_date', $date)
             ->where('payment_method', $paymentMethod)
             ->where('transaction_type', $transactionType)
             ->first();
@@ -423,138 +450,109 @@ class AccountingContoller extends Controller
         ));
     }
 
+    /**
+     * Save and submit payment reconciliation.
+     */
     public function storePaymentReconciliation(Request $request)
     {
-        $validated = $request->validate([
+        $pharmacyId = $this->activePharmacyId($request);
 
+        $validated = $request->validate([
             'reconciliation_date' => [
                 'required',
                 'date',
                 'before_or_equal:today',
             ],
-
-            'payment_method' => [
-                'required',
-                'in:BANK,LIPA_HAPA',
-            ],
-
-            'transaction_type' => [
-                'required',
-                'in:SALES,SUPPLIER_PAYMENTS',
-            ],
-
-            'verified_amount' => [
-                'required',
-                'numeric',
-                'min:0',
-            ],
-
-            'external_reference' => [
-                'nullable',
-                'string',
-                'max:255',
-            ],
-
-            'notes' => [
-                'nullable',
-                'string',
-                'max:2000',
-            ],
-
+            'payment_method' => ['required', 'in:BANK,LIPA_HAPA'],
+            'transaction_type' => ['required', 'in:SALES,SUPPLIER_PAYMENTS'],
+            'verified_amount' => ['required', 'numeric', 'min:0'],
+            'external_reference' => ['nullable', 'string', 'max:255'],
+            'notes' => ['nullable', 'string', 'max:2000'],
         ]);
 
-        DB::transaction(function () use ($validated) {
+        DB::transaction(function () use ($validated, $pharmacyId) {
 
             $existing = PaymentReconciliation::where(
-                'reconciliation_date',
-                $validated['reconciliation_date']
+                'pharmacy_id',
+                $pharmacyId
             )
+                ->where('reconciliation_date', $validated['reconciliation_date'])
                 ->where('payment_method', $validated['payment_method'])
                 ->where('transaction_type', $validated['transaction_type'])
                 ->lockForUpdate()
                 ->first();
 
             if ($existing) {
-
                 throw ValidationException::withMessages([
                     'reconciliation_date' =>
                         'A reconciliation record already exists for this date, payment method and transaction type.',
                 ]);
-
             }
 
-            // Always calculate the system amount on the server.
-            // Never trust a system amount submitted by the browser.
+            // Always calculate system amount on the server.
 
             $systemAmount = $this->getReconciliationSystemAmount(
                 $validated['reconciliation_date'],
                 $validated['payment_method'],
-                $validated['transaction_type']
+                $validated['transaction_type'],
+                $pharmacyId
             );
 
             $verifiedAmount = (float) $validated['verified_amount'];
 
             $variance = round($verifiedAmount - $systemAmount, 2);
 
-            // An explanation is mandatory when amounts differ.
-
             if ($variance != 0 && empty(trim($validated['notes'] ?? ''))) {
-
                 throw ValidationException::withMessages([
-                    'notes' => 'Please explain the difference between the system amount and verified amount.',
+                    'notes' =>
+                        'Please explain the difference between the system amount and verified amount.',
                 ]);
-
             }
 
             PaymentReconciliation::create([
-
+                'pharmacy_id' => $pharmacyId,
                 'reconciliation_date' => $validated['reconciliation_date'],
-
                 'payment_method' => $validated['payment_method'],
-
                 'transaction_type' => $validated['transaction_type'],
-
                 'system_amount' => $systemAmount,
-
                 'verified_amount' => $verifiedAmount,
-
                 'variance' => $variance,
-
                 'external_reference' => $validated['external_reference'] ?? null,
-
                 'notes' => $validated['notes'] ?? null,
-
                 'status' => 'submitted',
-
                 'created_by' => Auth::id(),
-
                 'submitted_at' => now(),
-
             ]);
-
         });
 
         return redirect()
             ->route('accounting.reconciliation')
-            ->with('success', 'Payment reconciliation submitted successfully for manager review.');
-
+            ->with(
+                'success',
+                'Payment reconciliation submitted successfully for manager review.'
+            );
     }
 
-    // Payments Recon : Bank and Lipa Manager Approval/Rejects
-
-    public function paymentReconciliationReviews()
+    /**
+     * Display payment reconciliation reviews.
+     */
+    public function paymentReconciliationReviews(Request $request)
     {
+        $pharmacyId = $this->activePharmacyId($request);
+
         $pendingReconciliations = PaymentReconciliation::with('creator')
+            ->where('pharmacy_id', $pharmacyId)
             ->where('status', 'submitted')
-            ->orderBy('reconciliation_date', 'desc')
+            ->orderByDesc('reconciliation_date')
             ->get();
 
         $reviewedReconciliations = PaymentReconciliation::with([
             'creator',
-            'reviewer'
+            'reviewer',
         ])
+            ->where('pharmacy_id', $pharmacyId)
             ->whereIn('status', ['approved', 'rejected'])
-            ->orderBy('reviewed_at', 'desc')
+            ->orderByDesc('reviewed_at')
             ->take(30)
             ->get();
 
@@ -564,25 +562,37 @@ class AccountingContoller extends Controller
         ));
     }
 
+    /**
+     * Approve payment reconciliation.
+     */
+    public function approvePaymentReconciliation(
+        Request $request,
+        PaymentReconciliation $paymentReconciliation
+    ) {
+        $pharmacyId = $this->activePharmacyId($request);
 
-    public function approvePaymentReconciliation(Request $request, PaymentReconciliation $paymentReconciliation)
-    {
         $validated = $request->validate([
             'manager_notes' => ['nullable', 'string', 'max:2000'],
         ]);
 
-        DB::transaction(function () use ($paymentReconciliation, $validated) {
+        DB::transaction(function () use (
+            $paymentReconciliation,
+            $validated,
+            $pharmacyId
+        ) {
 
             $reconciliation = PaymentReconciliation::where(
-                'id',
-                $paymentReconciliation->id
+                'pharmacy_id',
+                $pharmacyId
             )
+                ->where('id', $paymentReconciliation->id)
                 ->lockForUpdate()
                 ->firstOrFail();
 
             if ($reconciliation->status !== 'submitted') {
                 throw ValidationException::withMessages([
-                    'reconciliation' => 'This reconciliation has already been reviewed or is not awaiting approval.',
+                    'reconciliation' =>
+                        'This reconciliation has already been reviewed or is not awaiting approval.',
                 ]);
             }
 
@@ -599,25 +609,37 @@ class AccountingContoller extends Controller
             ->with('success', 'Payment reconciliation approved successfully.');
     }
 
+    /**
+     * Reject payment reconciliation.
+     */
+    public function rejectPaymentReconciliation(
+        Request $request,
+        PaymentReconciliation $paymentReconciliation
+    ) {
+        $pharmacyId = $this->activePharmacyId($request);
 
-    public function rejectPaymentReconciliation(Request $request, PaymentReconciliation $paymentReconciliation)
-    {
         $validated = $request->validate([
             'manager_notes' => ['required', 'string', 'max:2000'],
         ]);
 
-        DB::transaction(function () use ($paymentReconciliation, $validated) {
+        DB::transaction(function () use (
+            $paymentReconciliation,
+            $validated,
+            $pharmacyId
+        ) {
 
             $reconciliation = PaymentReconciliation::where(
-                'id',
-                $paymentReconciliation->id
+                'pharmacy_id',
+                $pharmacyId
             )
+                ->where('id', $paymentReconciliation->id)
                 ->lockForUpdate()
                 ->firstOrFail();
 
             if ($reconciliation->status !== 'submitted') {
                 throw ValidationException::withMessages([
-                    'reconciliation' => 'This reconciliation has already been reviewed or is not awaiting approval.',
+                    'reconciliation' =>
+                        'This reconciliation has already been reviewed or is not awaiting approval.',
                 ]);
             }
 
@@ -634,27 +656,18 @@ class AccountingContoller extends Controller
             ->with('success', 'Payment reconciliation rejected successfully.');
     }
 
-
-    // Main Accounting Dashboard
-
+    /**
+     * Main Accounting Dashboard.
+     */
     public function dashboard(Request $request)
     {
-
-        // Validate filters
         $validated = $request->validate([
             'month' => ['nullable', 'date_format:Y-m'],
             'from_date' => ['nullable', 'date'],
             'to_date' => ['nullable', 'date'],
         ]);
 
-
-        $activePharmacy = $request->attributes->get('activePharmacy');
-
-        if (!$activePharmacy) {
-            abort(403, 'No active pharmacy selected.');
-        }
-
-        $pharmacyId = $activePharmacy->id;
+        $pharmacyId = $this->activePharmacyId($request);
 
         /*
         |--------------------------------------------------------------------------
@@ -664,7 +677,6 @@ class AccountingContoller extends Controller
 
         if (!empty($validated['month'])) {
 
-            // Monthly filter takes priority when selected
             $startDate = \Carbon\Carbon::createFromFormat(
                 'Y-m',
                 $validated['month']
@@ -682,32 +694,32 @@ class AccountingContoller extends Controller
 
         } else {
 
-            // Date range filter
-            $fromDate = $validated['from_date'] ?? now()->startOfMonth()->toDateString();
+            $fromDate = $validated['from_date']
+                ?? now()->startOfMonth()->toDateString();
 
-            $toDate = $validated['to_date'] ?? now()->toDateString();
+            $toDate = $validated['to_date']
+                ?? now()->toDateString();
 
             if ($toDate < $fromDate) {
                 throw ValidationException::withMessages([
-                    'to_date' => 'The end date must be on or after the start date.',
+                    'to_date' =>
+                        'The end date must be on or after the start date.',
                 ]);
             }
 
             $startDate = $fromDate;
             $endDate = $toDate;
-
             $selectedMonth = null;
         }
 
-
         /*
         |--------------------------------------------------------------------------
-        | DIGITAL PAYMENT RECONCILIATION STATISTICS
+        | Digital Payment Reconciliation Statistics
         |--------------------------------------------------------------------------
         */
 
         $paymentQuery = PaymentReconciliation::where('pharmacy_id', $pharmacyId)
-                        ->whereBetween('reconciliation_date', [$startDate, $endDate]);
+            ->whereBetween('reconciliation_date', [$startDate, $endDate]);
 
         $paymentStats = [
             'total' => (clone $paymentQuery)->count(),
@@ -725,15 +737,14 @@ class AccountingContoller extends Controller
                 ->count(),
         ];
 
-
         /*
         |--------------------------------------------------------------------------
-        | CASH CLOSING STATISTICS
+        | Cash Closing Statistics
         |--------------------------------------------------------------------------
         */
 
         $cashQuery = CashClosing::where('pharmacy_id', $pharmacyId)
-                                ->whereBetween('closing_date', [$startDate, $endDate]);
+            ->whereBetween('closing_date', [$startDate, $endDate]);
 
         $cashStats = [
             'total' => (clone $cashQuery)->count(),
@@ -751,16 +762,15 @@ class AccountingContoller extends Controller
                 ->count(),
         ];
 
-
         /*
         |--------------------------------------------------------------------------
-        | RECENT DIGITAL RECONCILIATIONS
+        | Recent Digital Reconciliations
         |--------------------------------------------------------------------------
         */
 
         $recentPaymentReconciliations = PaymentReconciliation::with([
             'creator',
-            'reviewer'
+            'reviewer',
         ])
             ->where('pharmacy_id', $pharmacyId)
             ->whereBetween('reconciliation_date', [$startDate, $endDate])
@@ -769,23 +779,21 @@ class AccountingContoller extends Controller
             ->take(10)
             ->get();
 
-
         /*
         |--------------------------------------------------------------------------
-        | RECENT CASH CLOSINGS
+        | Recent Cash Closings
         |--------------------------------------------------------------------------
         */
 
         $recentCashClosings = CashClosing::with([
             'creator',
-            'reviewer'
+            'reviewer',
         ])
             ->where('pharmacy_id', $pharmacyId)
             ->whereBetween('closing_date', [$startDate, $endDate])
             ->orderByDesc('closing_date')
             ->take(5)
             ->get();
-
 
         return view('accounting.dashboard', compact(
             'paymentStats',
@@ -799,5 +807,4 @@ class AccountingContoller extends Controller
             'endDate'
         ));
     }
-
 }
