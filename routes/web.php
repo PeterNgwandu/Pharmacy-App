@@ -15,6 +15,8 @@ use App\Http\Controllers\SupplierAccountController;
 use App\Http\Controllers\SupplierController;
 use App\Http\Controllers\SupplierPaymentController;
 use App\Http\Controllers\UserController;
+use App\Http\Controllers\StockLevelController;
+use App\Http\Controllers\StockAlertDashboardController;
 use Illuminate\Support\Facades\Route;
 
 
@@ -52,9 +54,8 @@ Route::middleware('auth')->group(function () {
 Route::middleware(['auth', 'active.pharmacy'])->group(function () {
 
     // Dashboard
-    Route::get('/dashboard', function () {
-        return view('dashboard');
-    })->middleware('verified')->name('dashboard');
+    Route::get('/dashboard', [StockAlertDashboardController::class, 'index'])->middleware('verified')
+        ->name('dashboard');
 
 
     // Manage Users
@@ -156,6 +157,12 @@ Route::middleware(['auth', 'active.pharmacy'])->group(function () {
     // FEFO
     Route::get('/medicine/batches/fefo', [MedicineBatchController::class, 'testFefo'])
         ->name('medicine_batches.fefo');
+
+    
+    // Stock Levels
+    // Stock Levels
+    Route::get('/medicine/stock-levels', [StockLevelController::class, 'index'])
+        ->name('stock_levels.index');
 
 
     // Sales / POS

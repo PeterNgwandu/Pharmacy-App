@@ -50,6 +50,7 @@
                             <li><a class="dropdown-item" href="{{ route('medicines_batch.index') }}">Medicines Batch Listings</a></li>
                             <li><a class="dropdown-item" href="{{ route('medicines.create') }}">Create Medicine</a></li>
                             <li><a class="dropdown-item" href="{{ route('medicines_batch.create') }}">Receive Medicine</a></li>
+                            <li><a class="dropdown-item" href="{{ route('stock_levels.index') }}">Stock Levels</a></li>
                             <li><a class="dropdown-item" href="{{ route('stock_movement.adjustment') }}">Stock Adjustments</a></li>
                             <li><a class="dropdown-item" href="{{ route('stock_movement.listings') }}">Stock Movement Listings</a></li>
                             <li><a class="dropdown-item" href="{{ route('medicine_batches.fefo') }}">Batches | FEFO</a></li>
