@@ -67,6 +67,18 @@
                             </a>
                         </li>
 
+                        
+                        @role('admin')
+                        <li>
+                            <a class="dropdown-item {{ request()->routeIs('pharmacies.*') ? 'active' : '' }}"
+                            href="{{ route('pharmacies.index') }}">
+                                <i class="bi bi-hospital me-2"></i>
+                                Pharmacy Management
+                            </a>
+                        </li>
+                        @endrole
+
+
                     </ul>
 
                 </div>

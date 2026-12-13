@@ -1,4 +1,3 @@
-
 <?php
 
 use App\Http\Controllers\AccountingContoller;
@@ -17,12 +16,14 @@ use App\Http\Controllers\SupplierPaymentController;
 use App\Http\Controllers\UserController;
 use App\Http\Controllers\StockLevelController;
 use App\Http\Controllers\StockAlertDashboardController;
+use App\Http\Controllers\PharmacyVatSettingsController;
+use App\Http\Controllers\PharmacyController;
 use Illuminate\Support\Facades\Route;
 
 
 // Public Routes
 Route::get('/', function () {
-    return view('welcome');
+    return view('login');
 });
 
 
@@ -54,7 +55,8 @@ Route::middleware('auth')->group(function () {
 Route::middleware(['auth', 'active.pharmacy'])->group(function () {
 
     // Dashboard
-    Route::get('/dashboard', [StockAlertDashboardController::class, 'index'])->middleware('verified')
+    Route::get('/dashboard', [StockAlertDashboardController::class, 'index'])
+        ->middleware('verified')
         ->name('dashboard');
 
 
@@ -158,8 +160,7 @@ Route::middleware(['auth', 'active.pharmacy'])->group(function () {
     Route::get('/medicine/batches/fefo', [MedicineBatchController::class, 'testFefo'])
         ->name('medicine_batches.fefo');
 
-    
-    // Stock Levels
+
     // Stock Levels
     Route::get('/medicine/stock-levels', [StockLevelController::class, 'index'])
         ->name('stock_levels.index');
@@ -306,6 +307,45 @@ Route::middleware(['auth', 'active.pharmacy'])->group(function () {
         )->name('accounting.payment_reconciliation.reject');
 
     });
+
+});
+
+
+// Pharmacy Management - System Administrator
+// This group does not require an active pharmacy selection.
+Route::middleware(['auth', 'verified', 'role:admin'])->group(function () {
+
+    Route::get('/system/pharmacies', [PharmacyController::class, 'index'])
+        ->name('pharmacies.index');
+
+    Route::get('/system/pharmacies/create', [PharmacyController::class, 'create'])
+        ->name('pharmacies.create');
+
+    Route::post('/system/pharmacies', [PharmacyController::class, 'store'])
+        ->name('pharmacies.store');
+
+    Route::get('/system/pharmacies/{pharmacy}/edit', [PharmacyController::class, 'edit'])
+        ->name('pharmacies.edit');
+
+    Route::put('/system/pharmacies/{pharmacy}', [PharmacyController::class, 'update'])
+        ->name('pharmacies.update');
+
+    Route::patch('/system/pharmacies/{pharmacy}/toggle-status', [
+        PharmacyController::class,
+        'toggleStatus',
+    ])->name('pharmacies.toggle-status');
+
+
+    // Pharmacy VAT Settings
+    Route::get('/pharmacy/vat-settings', [
+        PharmacyVatSettingsController::class,
+        'edit',
+    ])->name('pharmacy.vat-settings.edit');
+
+    Route::put('/pharmacy/vat-settings', [
+        PharmacyVatSettingsController::class,
+        'update',
+    ])->name('pharmacy.vat-settings.update');
 
 });
 

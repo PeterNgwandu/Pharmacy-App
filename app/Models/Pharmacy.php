@@ -14,11 +14,21 @@ class Pharmacy extends Model
         'email',
         'address',
         'is_active',
+        'is_vat_registered',
+        'vat_number',
+        'vat_rate',
+        'vat_effective_from',
     ];
 
-    protected $casts = [
-        'is_active' => 'boolean',
-    ];
+    protected function casts(): array
+    {
+        return [
+            'is_active' => 'boolean',
+            'is_vat_registered' => 'boolean',
+            'vat_rate' => 'decimal:2',
+            'vat_effective_from' => 'date',
+        ];
+    }
 
     public function users(): BelongsToMany
     {
