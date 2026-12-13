@@ -130,6 +130,13 @@
                         </li>
 
                         <li>
+                            <a class="dropdown-item" href="{{ route('dashboard') }}">
+                                <i class="bi bi-sliders me-2"></i>
+                                Stock Alert Dashboard
+                            </a>
+                        </li>
+
+                        <li>
                             <a class="dropdown-item" href="{{ route('stock_movement.adjustment') }}">
                                 <i class="bi bi-sliders me-2"></i>
                                 Stock Adjustments
