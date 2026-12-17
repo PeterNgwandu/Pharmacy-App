@@ -1,15 +1,36 @@
-
 @php
-    $availablePharmacies = Auth::user()
-        ? Auth::user()->pharmacies()
+    $currentUser = Auth::user();
+
+    $isSuperAdmin = $currentUser
+        ? \Illuminate\Support\Facades\DB::table('model_has_roles')
+            ->join('roles', 'roles.id', '=', 'model_has_roles.role_id')
+            ->where('model_has_roles.model_type', $currentUser->getMorphClass())
+            ->where('model_has_roles.model_id', $currentUser->id)
+            ->where('roles.name', 'super-admin')
+            ->whereNull('roles.team_id')
+            ->exists()
+        : false;
+
+    if ($currentUser && $isSuperAdmin) {
+        // Super Admin can access every active pharmacy.
+        $availablePharmacies = \App\Models\Pharmacy::query()
+            ->where('is_active', true)
+            ->orderBy('name')
+            ->get();
+    } elseif ($currentUser) {
+        // Other users can access only their assigned active pharmacies.
+        $availablePharmacies = $currentUser->pharmacies()
             ->where('pharmacies.is_active', true)
             ->wherePivot('is_active', true)
             ->orderBy('pharmacies.name')
-            ->get()
-        : collect();
+            ->get();
+    } else {
+        $availablePharmacies = collect();
+    }
 
     $activePharmacyId = session('active_pharmacy_id');
 @endphp
+
 
 <nav x-data="{ open: false }" class="pharmago-navbar">
 

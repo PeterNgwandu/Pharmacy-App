@@ -22,13 +22,19 @@ use App\Http\Controllers\PharmacyController;
 use Illuminate\Support\Facades\Route;
 
 
-// Public Routes
+// ============================================================
+// PUBLIC ROUTES
+// ============================================================
+
 Route::get('/', function () {
     return view('login');
 });
 
 
-// Authenticated Routes (No Pharmacy Selection Required)
+// ============================================================
+// AUTHENTICATED ROUTES (NO PHARMACY SELECTION REQUIRED)
+// ============================================================
+
 Route::middleware('auth')->group(function () {
 
     // Profile
@@ -52,36 +58,55 @@ Route::middleware('auth')->group(function () {
 });
 
 
-// Pharmacy Business Routes
+// ============================================================
+// PHARMACY BUSINESS ROUTES
+// Requires authentication and an active pharmacy.
+// EnsureActivePharmacy sets the Spatie team before role checks.
+// ============================================================
+
 Route::middleware(['auth', 'active.pharmacy'])->group(function () {
 
-    // Dashboard
+    // --------------------------------------------------------
+    // DASHBOARD
+    // --------------------------------------------------------
+
     Route::get('/dashboard', [StockAlertDashboardController::class, 'index'])
         ->middleware('verified')
         ->name('dashboard');
 
 
-    // Manage Users
-    Route::get('/users/index', [UserController::class, 'index'])
-        ->name('users.index');
+    // --------------------------------------------------------
+    // PHARMACY USER MANAGEMENT
+    // Pharmacy Admin and Super Admin
+    // --------------------------------------------------------
 
-    Route::get('/users/create', [UserController::class, 'create'])
-        ->name('users.create');
+    Route::middleware('role:pharmacy-admin|super-admin')->group(function () {
 
-    Route::post('/user/store', [UserController::class, 'store'])
-        ->name('user.store');
+        Route::get('/users/index', [UserController::class, 'index'])
+            ->name('users.index');
 
-    Route::get('/users/{user}/edit', [UserController::class, 'edit'])
-        ->name('users.edit');
+        Route::get('/users/create', [UserController::class, 'create'])
+            ->name('users.create');
 
-    Route::put('/users/{user}', [UserController::class, 'update'])
-        ->name('users.update');
+        Route::post('/user/store', [UserController::class, 'store'])
+            ->name('user.store');
 
-    Route::delete('/users/{user}', [UserController::class, 'destroy'])
-        ->name('users.destroy');
+        Route::get('/users/{user}/edit', [UserController::class, 'edit'])
+            ->name('users.edit');
+
+        Route::put('/users/{user}', [UserController::class, 'update'])
+            ->name('users.update');
+
+        Route::delete('/users/{user}', [UserController::class, 'destroy'])
+            ->name('users.destroy');
+
+    });
 
 
-    // Medicines
+    // --------------------------------------------------------
+    // MEDICINES
+    // --------------------------------------------------------
+
     Route::get('/medicines/index', [MedicineController::class, 'index'])
         ->name('medicines.index');
 
@@ -101,7 +126,10 @@ Route::middleware(['auth', 'active.pharmacy'])->group(function () {
         ->name('medicines.destroy');
 
 
-    // Categories
+    // --------------------------------------------------------
+    // CATEGORIES
+    // --------------------------------------------------------
+
     Route::get('/categories/index', [CategoryController::class, 'index'])
         ->name('categories.index');
 
@@ -115,7 +143,10 @@ Route::middleware(['auth', 'active.pharmacy'])->group(function () {
         ->name('categories.destroy');
 
 
-    // Dosage Forms
+    // --------------------------------------------------------
+    // DOSAGE FORMS
+    // --------------------------------------------------------
+
     Route::post('/dosage_forms/store', [DosageFormController::class, 'store'])
         ->name('dosage_forms.store');
 
@@ -126,7 +157,10 @@ Route::middleware(['auth', 'active.pharmacy'])->group(function () {
         ->name('dosage_forms.destroy');
 
 
-    // Medicine Batches
+    // --------------------------------------------------------
+    // MEDICINE BATCHES
+    // --------------------------------------------------------
+
     Route::get('/medicine/batch/index', [MedicineBatchController::class, 'index'])
         ->name('medicines_batch.index');
 
@@ -146,7 +180,10 @@ Route::middleware(['auth', 'active.pharmacy'])->group(function () {
         ->name('medicines_batch.destroy');
 
 
-    // Stock Movements
+    // --------------------------------------------------------
+    // STOCK MOVEMENTS
+    // --------------------------------------------------------
+
     Route::get('medicine/stock-movements/listings', [StockMovementController::class, 'index'])
         ->name('stock_movement.listings');
 
@@ -157,17 +194,26 @@ Route::middleware(['auth', 'active.pharmacy'])->group(function () {
         ->name('stock_movement.adjustmentStore');
 
 
+    // --------------------------------------------------------
     // FEFO
+    // --------------------------------------------------------
+
     Route::get('/medicine/batches/fefo', [MedicineBatchController::class, 'testFefo'])
         ->name('medicine_batches.fefo');
 
 
-    // Stock Levels
+    // --------------------------------------------------------
+    // STOCK LEVELS
+    // --------------------------------------------------------
+
     Route::get('/medicine/stock-levels', [StockLevelController::class, 'index'])
         ->name('stock_levels.index');
 
 
-    // Sales / POS
+    // --------------------------------------------------------
+    // SALES / POS
+    // --------------------------------------------------------
+
     Route::get('pos/sales', [SalesController::class, 'index'])
         ->name('sales.index');
 
@@ -190,7 +236,10 @@ Route::middleware(['auth', 'active.pharmacy'])->group(function () {
         ->name('sales.downloadPdf');
 
 
-    // Suppliers
+    // --------------------------------------------------------
+    // SUPPLIERS
+    // --------------------------------------------------------
+
     Route::get('system/supplier', [SupplierController::class, 'create'])
         ->name('suppliers.create');
 
@@ -213,7 +262,10 @@ Route::middleware(['auth', 'active.pharmacy'])->group(function () {
         ->name('supplier.destroy');
 
 
-    // Purchases
+    // --------------------------------------------------------
+    // PURCHASES
+    // --------------------------------------------------------
+
     Route::get('system/purchases', [PurchaseController::class, 'index'])
         ->name('purchases.index');
 
@@ -230,12 +282,18 @@ Route::middleware(['auth', 'active.pharmacy'])->group(function () {
         ->name('purchases.receive');
 
 
-    // Supplier Payments
+    // --------------------------------------------------------
+    // SUPPLIER PAYMENTS
+    // --------------------------------------------------------
+
     Route::post('system/purchases/{purchase}/payments', [SupplierPaymentController::class, 'store'])
         ->name('supplier_payments.store');
 
 
-    // Supplier Accounts
+    // --------------------------------------------------------
+    // SUPPLIER ACCOUNTS
+    // --------------------------------------------------------
+
     Route::get('system/supplier-accounts', [SupplierAccountController::class, 'index'])
         ->name('supplier_accounts.index');
 
@@ -243,7 +301,10 @@ Route::middleware(['auth', 'active.pharmacy'])->group(function () {
         ->name('supplier_accounts.show');
 
 
-    // Accounting Dashboard and Reconciliation
+    // --------------------------------------------------------
+    // ACCOUNTING DASHBOARD AND RECONCILIATION
+    // --------------------------------------------------------
+
     Route::get('system/accounting/dashboard', [AccountingContoller::class, 'dashboard'])
         ->name('accounting.dashboard');
 
@@ -251,7 +312,10 @@ Route::middleware(['auth', 'active.pharmacy'])->group(function () {
         ->name('accounting.reconciliation');
 
 
-    // Cash Closing
+    // --------------------------------------------------------
+    // CASH CLOSING
+    // --------------------------------------------------------
+
     Route::get('system/accounting/cash-closing', [AccountingContoller::class, 'createCashClosing'])
         ->name('accounting.cash_closing.create');
 
@@ -259,7 +323,10 @@ Route::middleware(['auth', 'active.pharmacy'])->group(function () {
         ->name('accounting.cash_closing.store');
 
 
-    // Manual Payment Reconciliation
+    // --------------------------------------------------------
+    // MANUAL PAYMENT RECONCILIATION
+    // --------------------------------------------------------
+
     Route::get(
         'system/accounting/payment-reconciliation/create',
         [AccountingContoller::class, 'createPaymentReconciliation']
@@ -271,8 +338,12 @@ Route::middleware(['auth', 'active.pharmacy'])->group(function () {
     )->name('accounting.payment_reconciliation.store');
 
 
-    // Manager Approval Routes
-    Route::middleware('role:admin')->group(function () {
+    // --------------------------------------------------------
+    // MANAGER APPROVAL ROUTES
+    // Pharmacy Admin and Super Admin
+    // --------------------------------------------------------
+
+    Route::middleware('role:pharmacy-admin|super-admin')->group(function () {
 
         // Cash Closing Reviews
         Route::get(
@@ -307,39 +378,52 @@ Route::middleware(['auth', 'active.pharmacy'])->group(function () {
             [AccountingContoller::class, 'rejectPaymentReconciliation']
         )->name('accounting.payment_reconciliation.reject');
 
-
     });
 
 });
 
 
-// Pharmacy Management - System Administrator
-// This group does not require an active pharmacy selection.
-Route::middleware(['auth', 'verified', 'role:admin'])->group(function () {
+// ============================================================
+// GLOBAL PHARMACY MANAGEMENT ROUTES
+// Super Admin only.
+// No active pharmacy selection is required.
+// ============================================================
 
-    // Pharmacy User Assignment
-        Route::get(
-            'pharmacies/{pharmacy}/users',
-            [PharmacyUserAssignmentController::class, 'index']
-        )->name('pharmacies.users.index');
+Route::middleware([
+    'auth',
+    'verified',
+    'can:manage-system',
+])->group(function () {
 
-        Route::post(
-            'pharmacies/{pharmacy}/users',
-            [PharmacyUserAssignmentController::class, 'store']
-        )->name('pharmacies.users.store');
+    // --------------------------------------------------------
+    // PHARMACY USER ASSIGNMENT
+    // --------------------------------------------------------
 
-        Route::patch(
-            'pharmacies/{pharmacy}/users/{user}/toggle-status',
-            [PharmacyUserAssignmentController::class, 'toggleStatus']
-        )->name('pharmacies.users.toggle-status');
+    Route::get(
+        'pharmacies/{pharmacy}/users',
+        [PharmacyUserAssignmentController::class, 'index']
+    )->name('pharmacies.users.index');
 
-        Route::delete(
-            'pharmacies/{pharmacy}/users/{user}',
-            [PharmacyUserAssignmentController::class, 'destroy']
-        )->name('pharmacies.users.destroy');
+    Route::post(
+        'pharmacies/{pharmacy}/users',
+        [PharmacyUserAssignmentController::class, 'store']
+    )->name('pharmacies.users.store');
+
+    Route::patch(
+        'pharmacies/{pharmacy}/users/{user}/toggle-status',
+        [PharmacyUserAssignmentController::class, 'toggleStatus']
+    )->name('pharmacies.users.toggle-status');
+
+    Route::delete(
+        'pharmacies/{pharmacy}/users/{user}',
+        [PharmacyUserAssignmentController::class, 'destroy']
+    )->name('pharmacies.users.destroy');
 
 
-    // Pharmacy Management
+    // --------------------------------------------------------
+    // PHARMACY MANAGEMENT
+    // --------------------------------------------------------
+
     Route::get('/system/pharmacies', [PharmacyController::class, 'index'])
         ->name('pharmacies.index');
 
@@ -361,7 +445,11 @@ Route::middleware(['auth', 'verified', 'role:admin'])->group(function () {
     ])->name('pharmacies.toggle-status');
 
 
-    // Pharmacy VAT Settings
+    // --------------------------------------------------------
+    // PHARMACY VAT SETTINGS
+    // Kept here pending controller review.
+    // --------------------------------------------------------
+
     Route::get('/pharmacy/vat-settings', [
         PharmacyVatSettingsController::class,
         'edit',
@@ -374,5 +462,9 @@ Route::middleware(['auth', 'verified', 'role:admin'])->group(function () {
 
 });
 
+
+// ============================================================
+// AUTH ROUTES
+// ============================================================
 
 require __DIR__.'/auth.php';

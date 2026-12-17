@@ -1,8 +1,26 @@
-<x-guest-layout>
+@extends('layouts.app_layout')
+
+@section('content')
+
+<div class="container-fluid px-4 py-4">
+
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <div>
+            <h4 class="mb-1">Create User</h4>
+            <p class="text-muted mb-0">
+                Create a user account for the active pharmacy.
+            </p>
+        </div>
+
+        <a href="{{ route('users.index') }}" class="btn btn-outline-secondary">
+            <i class="bi bi-arrow-left me-1"></i> Back to Users
+        </a>
+    </div>
 
     @if ($errors->any())
         <div class="alert alert-danger">
-            <ul>
+            <strong>Please correct the following errors:</strong>
+            <ul class="mb-0 mt-2">
                 @foreach ($errors->all() as $error)
                     <li>{{ $error }}</li>
                 @endforeach
@@ -10,78 +28,154 @@
         </div>
     @endif
 
-
-    <form method="POST" action="{{ route('user.store') }}">
-        @csrf
-
-        <!-- Name -->
-        <div>
-            <x-input-label for="name" :value="__('Name')" />
-            <x-text-input id="name" class="block mt-1 w-full" type="text" name="name" :value="old('name')" required autofocus autocomplete="name" />
-            <x-input-error :messages="$errors->get('name')" class="mt-2" />
+    <div class="card border-0 shadow-sm">
+        <div class="card-header bg-white py-3">
+            <h6 class="mb-0">User Information</h6>
         </div>
 
-        <!-- Username -->
-        <div class="mt-4">
-            <x-input-label for="username" :value="__('Username')" />
-            <x-text-input id="name" class="block mt-1 w-full" type="text" name="username" :value="old('username')" required autofocus autocomplete="username" />
-            <x-input-error :messages="$errors->get('username')" class="mt-2" />
-        </div>
+        <div class="card-body">
 
-        <!-- Email Address -->
-        <div class="mt-4">
-            <x-input-label for="email" :value="__('Email')" />
-            <x-text-input id="email" class="block mt-1 w-full" type="email" name="email" :value="old('email')" required autocomplete="username" />
-            <x-input-error :messages="$errors->get('email')" class="mt-2" />
-        </div>
+            <form method="POST" action="{{ route('user.store') }}">
+                @csrf
 
-        <!-- Password -->
-        <div class="mt-4">
-            <x-input-label for="password" :value="__('Password')" />
+                <div class="row">
 
-            <x-text-input id="password" class="block mt-1 w-full"
+                    {{-- Name --}}
+                    <div class="col-md-6 mb-3">
+                        <label for="name" class="form-label">Full Name</label>
+
+                        <input
+                            type="text"
+                            name="name"
+                            id="name"
+                            class="form-control @error('name') is-invalid @enderror"
+                            value="{{ old('name') }}"
+                            required
+                            autofocus
+                        >
+
+                        @error('name')
+                            <div class="invalid-feedback">{{ $message }}</div>
+                        @enderror
+                    </div>
+
+                    {{-- Username --}}
+                    <div class="col-md-6 mb-3">
+                        <label for="username" class="form-label">Username</label>
+
+                        <input
+                            type="text"
+                            name="username"
+                            id="username"
+                            class="form-control @error('username') is-invalid @enderror"
+                            value="{{ old('username') }}"
+                            required
+                        >
+
+                        @error('username')
+                            <div class="invalid-feedback">{{ $message }}</div>
+                        @enderror
+                    </div>
+
+                    {{-- Email --}}
+                    <div class="col-md-6 mb-3">
+                        <label for="email" class="form-label">Email Address</label>
+
+                        <input
+                            type="email"
+                            name="email"
+                            id="email"
+                            class="form-control @error('email') is-invalid @enderror"
+                            value="{{ old('email') }}"
+                            required
+                        >
+
+                        @error('email')
+                            <div class="invalid-feedback">{{ $message }}</div>
+                        @enderror
+                    </div>
+
+                    {{-- Role --}}
+                    <div class="col-md-6 mb-3">
+                        <label for="role" class="form-label">User Role</label>
+                        
+                        <select
+                            name="role"
+                            id="role"
+                            class="form-select @error('role') is-invalid @enderror"
+                            required
+                        >
+                            <option value="">Select Role</option>
+
+                            @foreach ($roles as $role)
+                                <option
+                                    value="{{ $role->name }}"
+                                    {{ old('role') == $role->name ? 'selected' : '' }}
+                                >
+                                    {{ ucwords(str_replace('-', ' ', $role->name)) }}
+                                </option>
+                            @endforeach
+                        </select>
+
+                        @error('role')
+                            <div class="invalid-feedback">{{ $message }}</div>
+                        @enderror
+                    </div>
+
+                    {{-- Password --}}
+                    <div class="col-md-6 mb-3">
+                        <label for="password" class="form-label">Password</label>
+
+                        <input
                             type="password"
                             name="password"
-                            required autocomplete="new-password" />
+                            id="password"
+                            class="form-control @error('password') is-invalid @enderror"
+                            required
+                            autocomplete="new-password"
+                        >
 
-            <x-input-error :messages="$errors->get('password')" class="mt-2" />
-        </div>
+                        @error('password')
+                            <div class="invalid-feedback">{{ $message }}</div>
+                        @enderror
+                    </div>
 
-        <!-- Confirm Password -->
-        <div class="mt-4">
-            <x-input-label for="password_confirmation" :value="__('Confirm Password')" />
+                    {{-- Confirm Password --}}
+                    <div class="col-md-6 mb-3">
+                        <label for="password_confirmation" class="form-label">
+                            Confirm Password
+                        </label>
 
-            <x-text-input id="password_confirmation" class="block mt-1 w-full"
+                        <input
                             type="password"
-                            name="password_confirmation" required autocomplete="new-password" />
+                            name="password_confirmation"
+                            id="password_confirmation"
+                            class="form-control"
+                            required
+                            autocomplete="new-password"
+                        >
+                    </div>
 
-            <x-input-error :messages="$errors->get('password_confirmation')" class="mt-2" />
+                </div>
+
+                <hr>
+
+                <div class="d-flex justify-content-end gap-2">
+                    <a href="{{ route('users.index') }}" class="btn btn-light">
+                        Cancel
+                    </a>
+
+                    <button type="submit" class="btn btn-primary">
+                        <i class="bi bi-person-plus me-1"></i>
+                        Create User
+                    </button>
+                </div>
+
+            </form>
+
         </div>
+    </div>
 
-        <!-- Select User Role -->
-        <div class="mt-4">
-            <x-input-label for="role" :value="__('Role')" />
+</div>
 
-            <select name="role" class="block mt-1 w-full border-gray-300 rounded-md shadow-sm focus:border-indigo-500 focus:ring focus:ring-indigo-200 focus:ring-opacity-50" required>
-                @foreach ($roles as $role)
-                    <option value="{{ $role->name }}" {{ old('role') == $role->name ? 'selected' : '' }}>
-                        {{ ucfirst($role->name) }}
-                    </option>
-                @endforeach
-            </select>
-                            
-
-            <x-input-error :messages="$errors->get('role')" class="mt-2" />
-        </div>
-
-        <div class="flex items-center justify-end mt-4">
-            <a class="underline text-sm text-gray-600 hover:text-gray-900 rounded-md focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500" href="{{ route('login') }}">
-                {{ __('Already registered?') }}
-            </a>
-
-            <x-primary-button class="ms-4">
-                {{ __('Register') }}
-            </x-primary-button>
-        </div>
-    </form>
-</x-guest-layout>
+@endsection

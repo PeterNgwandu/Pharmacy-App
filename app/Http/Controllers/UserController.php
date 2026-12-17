@@ -6,17 +6,22 @@ use App\Models\User;
 use App\Models\Pharmacy;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rules;
+use Illuminate\Validation\Rule;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Http\RedirectResponse;
 use Spatie\Permission\Models\Role;
+use Spatie\Permission\PermissionRegistrar;
 
 class UserController extends Controller
 {
     public function __construct()
     {
-        $this->middleware(['permission:edit users'])->only(['edit', 'update']);
-        $this->middleware(['permission:create users'])->only(['create', 'store']);
+        $this->middleware(['permission:edit users'])
+            ->only(['edit', 'update']);
+
+        $this->middleware(['permission:create users'])
+            ->only(['create', 'store']);
     }
 
     /**
@@ -26,9 +31,81 @@ class UserController extends Controller
     {
         $pharmacy = $request->attributes->get('activePharmacy');
 
-        abort_unless($pharmacy instanceof Pharmacy, 403, 'No active pharmacy selected.');
+        abort_unless(
+            $pharmacy instanceof Pharmacy,
+            403,
+            'No active pharmacy selected.'
+        );
 
         return $pharmacy;
+    }
+
+    /**
+     * Set the active Spatie team to the selected pharmacy.
+     */
+    private function setActiveTeam(Request $request, Pharmacy $pharmacy): void
+    {
+        app(PermissionRegistrar::class)
+            ->setPermissionsTeamId($pharmacy->id);
+
+        $request->user()
+            ->unsetRelation('roles')
+            ->unsetRelation('permissions');
+    }
+
+    /**
+     * Determine whether the authenticated user is a Super Admin.
+     */
+    private function isSuperAdmin(User $user): bool
+    {
+        return DB::table('model_has_roles')
+            ->join('roles', 'roles.id', '=', 'model_has_roles.role_id')
+            ->where('model_has_roles.model_type', $user->getMorphClass())
+            ->where('model_has_roles.model_id', $user->id)
+            ->where('roles.name', 'super-admin')
+            ->whereNull('roles.team_id')
+            ->exists();
+    }
+
+    /**
+     * Return the roles this user is allowed to assign
+     * within the active pharmacy.
+     */
+    private function availableRoles(Request $request, Pharmacy $pharmacy)
+    {
+        $this->setActiveTeam($request, $pharmacy);
+
+        $allowedRoleNames = $this->isSuperAdmin($request->user())
+            ? ['pharmacy-admin', 'pharmacist', 'cashier']
+            : ['pharmacist', 'cashier'];
+
+        return Role::query()
+            ->where('team_id', $pharmacy->id)
+            ->where('guard_name', 'web')
+            ->whereIn('name', $allowedRoleNames)
+            ->orderBy('name')
+            ->get();
+    }
+
+    /**
+     * Validate that the selected role is available
+     * to the current user in the active pharmacy.
+     */
+    private function validateRole(
+        Request $request,
+        Pharmacy $pharmacy,
+        string $roleName
+    ): Role {
+        $role = $this->availableRoles($request, $pharmacy)
+            ->firstWhere('name', $roleName);
+
+        abort_unless(
+            $role,
+            403,
+            'You are not authorized to assign this role.'
+        );
+
+        return $role;
     }
 
     /**
@@ -38,10 +115,50 @@ class UserController extends Controller
         Request $request,
         User $user
     ): User {
-        return $this->activePharmacy($request)
-            ->users()
+        $pharmacy = $this->activePharmacy($request);
+
+        $this->setActiveTeam($request, $pharmacy);
+
+        $pharmacyUser = $pharmacy->users()
             ->where('users.id', $user->id)
             ->firstOrFail();
+
+        $pharmacyUser->unsetRelation('roles');
+        $pharmacyUser->unsetRelation('permissions');
+        $pharmacyUser->load('roles');
+
+        return $pharmacyUser;
+    }
+
+    /**
+     * Ensure the current user is allowed to manage the target user.
+     */
+    private function authorizeTargetUser(
+        Request $request,
+        User $user
+    ): void {
+        $pharmacy = $this->activePharmacy($request);
+
+        // Super Admin can manage users in the selected pharmacy.
+        if ($this->isSuperAdmin($request->user())) {
+            return;
+        }
+
+        // Pharmacy Admin can manage Pharmacists and Cashiers only.
+        $hasManageableRole = DB::table('model_has_roles')
+            ->join('roles', 'roles.id', '=', 'model_has_roles.role_id')
+            ->where('model_has_roles.model_type', $user->getMorphClass())
+            ->where('model_has_roles.model_id', $user->id)
+            ->where('model_has_roles.team_id', $pharmacy->id)
+            ->where('roles.team_id', $pharmacy->id)
+            ->whereIn('roles.name', ['pharmacist', 'cashier'])
+            ->exists();
+
+        abort_unless(
+            $hasManageableRole,
+            403,
+            'You are not authorized to manage this user.'
+        );
     }
 
     /**
@@ -50,6 +167,8 @@ class UserController extends Controller
     public function index(Request $request)
     {
         $pharmacy = $this->activePharmacy($request);
+
+        $this->setActiveTeam($request, $pharmacy);
 
         $users = $pharmacy->users()
             ->whereNotNull('users.username')
@@ -63,29 +182,73 @@ class UserController extends Controller
     /**
      * Show the user creation form.
      */
-    public function create()
+    public function create(Request $request)
     {
-        $roles = Role::all();
+        $pharmacy = $this->activePharmacy($request);
+
+        $roles = $this->availableRoles($request, $pharmacy);
+
+        // dd([
+        //     'user' => $request->user()->name,
+        //     'is_super_admin' => $this->isSuperAdmin($request->user()),
+        //     'active_pharmacy_id' => $pharmacy->id,
+        //     'spatie_team_id' => app(PermissionRegistrar::class)
+        //         ->getPermissionsTeamId(),
+        //     'roles' => $roles->pluck('name'),
+        //     'role_count' => $roles->count(),
+        // ]);
 
         return view('users.create', compact('roles'));
     }
 
     /**
-     * Create a user and automatically assign them to the active pharmacy.
+     * Create a user and assign them to the active pharmacy.
      */
     public function store(Request $request): RedirectResponse
     {
         $pharmacy = $this->activePharmacy($request);
 
         $validated = $request->validate([
-            'name' => ['required', 'string', 'max:255', 'unique:users,name'],
-            'username' => ['required', 'string', 'max:255', 'unique:users,username'],
-            'email' => ['required', 'string', 'lowercase', 'email', 'max:255', 'unique:users,email'],
-            'password' => ['required', 'confirmed', Rules\Password::defaults()],
-            'role' => ['required', 'exists:roles,name'],
+            'name' => [
+                'required',
+                'string',
+                'max:255',
+                'unique:users,name',
+            ],
+            'username' => [
+                'required',
+                'string',
+                'max:255',
+                'unique:users,username',
+            ],
+            'email' => [
+                'required',
+                'string',
+                'lowercase',
+                'email',
+                'max:255',
+                'unique:users,email',
+            ],
+            'password' => [
+                'required',
+                'confirmed',
+                Rules\Password::defaults(),
+            ],
+            'role' => [
+                'required',
+                'string',
+            ],
         ]);
 
-        DB::transaction(function () use ($validated, $pharmacy) {
+        // Confirm that the selected role belongs to this pharmacy
+        // and that the current user is allowed to assign it.
+        $role = $this->validateRole(
+            $request,
+            $pharmacy,
+            $validated['role']
+        );
+
+        DB::transaction(function () use ($validated, $pharmacy, $role) {
 
             $user = User::create([
                 'name' => $validated['name'],
@@ -94,14 +257,15 @@ class UserController extends Controller
                 'password' => Hash::make($validated['password']),
             ]);
 
-            // Automatically verify the new user.
+            // Automatically verify the new user's email.
             $user->forceFill([
                 'email_verified_at' => now(),
             ])->save();
 
-            $user->assignRole($validated['role']);
+            // Assign the pharmacy-specific role.
+            $user->assignRole($role);
 
-            // Automatically associate user with the active pharmacy.
+            // Associate the user with the active pharmacy.
             $pharmacy->users()->attach($user->id, [
                 'is_active' => true,
             ]);
@@ -109,7 +273,10 @@ class UserController extends Controller
 
         return redirect()
             ->route('users.index')
-            ->with('success', 'User created and assigned to this pharmacy successfully.');
+            ->with(
+                'success',
+                'User created and assigned to this pharmacy successfully.'
+            );
     }
 
     /**
@@ -117,12 +284,23 @@ class UserController extends Controller
      */
     public function edit(Request $request, User $user)
     {
+        $pharmacy = $this->activePharmacy($request);
+
         $user = $this->findPharmacyUser($request, $user);
 
-        $roles = Role::pluck('name', 'name');
-        $userRole = $user->roles->pluck('name')->first();
+        $this->authorizeTargetUser($request, $user);
 
-        return view('users.edit', compact('user', 'roles', 'userRole'));
+        $roles = $this->availableRoles($request, $pharmacy);
+
+        $userRole = $user->roles
+            ->pluck('name')
+            ->first();
+
+        return view('users.edit', compact(
+            'user',
+            'roles',
+            'userRole'
+        ));
     }
 
     /**
@@ -130,32 +308,69 @@ class UserController extends Controller
      */
     public function update(Request $request, User $user): RedirectResponse
     {
+        $pharmacy = $this->activePharmacy($request);
+
         $user = $this->findPharmacyUser($request, $user);
 
+        $this->authorizeTargetUser($request, $user);
+
         $validated = $request->validate([
-            'name' => ['required', 'string', 'max:255', 'unique:users,name,' . $user->id],
-            'username' => ['required', 'string', 'max:255', 'unique:users,username,' . $user->id],
-            'email' => ['required', 'email', 'max:255', 'unique:users,email,' . $user->id],
-            'role' => ['required', 'exists:roles,name'],
+            'name' => [
+                'required',
+                'string',
+                'max:255',
+                Rule::unique('users', 'name')->ignore($user->id),
+            ],
+            'username' => [
+                'required',
+                'string',
+                'max:255',
+                Rule::unique('users', 'username')->ignore($user->id),
+            ],
+            'email' => [
+                'required',
+                'string',
+                'lowercase',
+                'email',
+                'max:255',
+                Rule::unique('users', 'email')->ignore($user->id),
+            ],
+            'role' => [
+                'required',
+                'string',
+            ],
+            'password' => [
+                'nullable',
+                'confirmed',
+                Rules\Password::defaults(),
+            ],
         ]);
 
-        $user->update([
-            'name' => $validated['name'],
-            'email' => $validated['email'],
-            'username' => $validated['username'],
-        ]);
+        // Validate the new role against the active pharmacy.
+        $role = $this->validateRole(
+            $request,
+            $pharmacy,
+            $validated['role']
+        );
 
-        if ($request->filled('password')) {
-            $request->validate([
-                'password' => ['confirmed', Rules\Password::defaults()],
-            ]);
+        DB::transaction(function () use ($user, $validated, $role) {
 
             $user->update([
-                'password' => Hash::make($request->password),
+                'name' => $validated['name'],
+                'username' => $validated['username'],
+                'email' => $validated['email'],
             ]);
-        }
 
-        $user->syncRoles([$validated['role']]);
+            if (!empty($validated['password'])) {
+                $user->update([
+                    'password' => Hash::make($validated['password']),
+                ]);
+            }
+
+            // Replace the user's pharmacy-specific role.
+            $user->unsetRelation('roles');
+            $user->syncRoles([$role]);
+        });
 
         return redirect()
             ->route('users.index')
@@ -163,19 +378,29 @@ class UserController extends Controller
     }
 
     /**
-     * Delete a user.
+     * Delete a user belonging to the active pharmacy.
      */
     public function destroy(Request $request, User $user): RedirectResponse
     {
+        $pharmacy = $this->activePharmacy($request);
+
         $user = $this->findPharmacyUser($request, $user);
 
-        if (auth()->id() == $user->id) {
+        $this->authorizeTargetUser($request, $user);
+
+        if ($request->user()->id === $user->id) {
             return redirect()
                 ->route('users.index')
                 ->with('error', 'You cannot delete yourself.');
         }
 
-        $user->delete();
+        DB::transaction(function () use ($pharmacy, $user) {
+
+            // Remove the pharmacy membership before deleting the user.
+            $pharmacy->users()->detach($user->id);
+
+            $user->delete();
+        });
 
         return redirect()
             ->route('users.index')
