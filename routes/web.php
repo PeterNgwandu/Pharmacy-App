@@ -17,6 +17,7 @@ use App\Http\Controllers\UserController;
 use App\Http\Controllers\StockLevelController;
 use App\Http\Controllers\StockAlertDashboardController;
 use App\Http\Controllers\PharmacyVatSettingsController;
+use App\Http\Controllers\PharmacyUserAssignmentController;
 use App\Http\Controllers\PharmacyController;
 use Illuminate\Support\Facades\Route;
 
@@ -306,6 +307,7 @@ Route::middleware(['auth', 'active.pharmacy'])->group(function () {
             [AccountingContoller::class, 'rejectPaymentReconciliation']
         )->name('accounting.payment_reconciliation.reject');
 
+
     });
 
 });
@@ -315,6 +317,29 @@ Route::middleware(['auth', 'active.pharmacy'])->group(function () {
 // This group does not require an active pharmacy selection.
 Route::middleware(['auth', 'verified', 'role:admin'])->group(function () {
 
+    // Pharmacy User Assignment
+        Route::get(
+            'pharmacies/{pharmacy}/users',
+            [PharmacyUserAssignmentController::class, 'index']
+        )->name('pharmacies.users.index');
+
+        Route::post(
+            'pharmacies/{pharmacy}/users',
+            [PharmacyUserAssignmentController::class, 'store']
+        )->name('pharmacies.users.store');
+
+        Route::patch(
+            'pharmacies/{pharmacy}/users/{user}/toggle-status',
+            [PharmacyUserAssignmentController::class, 'toggleStatus']
+        )->name('pharmacies.users.toggle-status');
+
+        Route::delete(
+            'pharmacies/{pharmacy}/users/{user}',
+            [PharmacyUserAssignmentController::class, 'destroy']
+        )->name('pharmacies.users.destroy');
+
+
+    // Pharmacy Management
     Route::get('/system/pharmacies', [PharmacyController::class, 'index'])
         ->name('pharmacies.index');
 

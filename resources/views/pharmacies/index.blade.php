@@ -21,6 +21,7 @@
             <i class="bi bi-plus-circle me-1"></i>
             Add Pharmacy
         </a>
+
     </div>
 
     {{-- Success Message --}}
@@ -177,6 +178,12 @@
                                                 <i class="bi {{ $pharmacy->is_active ? 'bi-toggle-on' : 'bi-toggle-off' }}"></i>
                                             </button>
                                         </form>
+
+                                        <a href="{{ route('pharmacies.users.index', $pharmacy) }}"
+                                            class="btn btn-sm btn-outline-success"
+                                            title="Manage Pharmacy Users"> Manage Users
+                                            <i class="bi bi-people"></i>
+                                        </a>
 
                                     </div>
                                 </td>
